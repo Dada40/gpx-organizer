@@ -19,10 +19,15 @@ final class AppModel: ObservableObject {
     @Published var foregroundPath: String? {      // GPX file drawn on top
         didSet { profileHighlight = nil; if showProfile || trackColorMode != .off { updateProfile() } }
     }
-    /// Off by default (and not remembered): only tracks directly inside the selected folder are read and shown.
-    /// When switched on, the tracks of all sub-folders are read and shown as well.
-    @Published var includeSubfolders = false {
-        didSet { if oldValue != includeSubfolders { refreshTracks(fit: false) } }
+    /// Off by default: only tracks directly inside the selected folder are read and shown.
+    /// When switched on, the tracks of all sub-folders are read and shown as well; the choice is remembered.
+    @Published var includeSubfolders = UserDefaults.standard.bool(forKey: "includeSubfolders") {
+        didSet {
+            if oldValue != includeSubfolders {
+                UserDefaults.standard.set(includeSubfolders, forKey: "includeSubfolders")
+                refreshTracks(fit: false)
+            }
+        }
     }
     @Published var plan: PlanSession?
     /// Files of the selected folder as shown in the lower list (sorted).

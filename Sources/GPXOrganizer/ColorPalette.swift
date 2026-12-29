@@ -93,7 +93,6 @@ struct PaletteButton: View {
     private static let helper = ColorPanelHelper()
     static func openPanel(_ rgb: [Double], _ pick: @escaping ([Double]) -> Void) {
         let panel = NSColorPanel.shared
-        panel.color = NSColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
         helper.onChange = { col in
             guard let c = col.usingColorSpace(.sRGB) else { return }
             pick([Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent)])
@@ -102,6 +101,7 @@ struct PaletteButton: View {
         panel.isContinuous = false
         panel.setTarget(helper)
         panel.setAction(#selector(ColorPanelHelper.changed(_:)))
+        panel.color = NSColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
         panel.makeKeyAndOrderFront(nil)
     }
 }

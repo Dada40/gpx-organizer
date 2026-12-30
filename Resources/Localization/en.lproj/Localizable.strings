@@ -93,6 +93,7 @@
 "Komoot: download your tours, upload the selected track" = "Komoot: download your tours, upload the selected track";
 "Zoom to all displayed tracks (⌘0)" = "Zoom to all displayed tracks (⌘0)";
 "Zoom to the selected track (⌘9)" = "Zoom to the selected track (⌘9)";
+"Fit map to selection" = "Fit map to selection";
 "Measure distances: click points on the map (Esc ends, right-click removes the last point)" = "Measure distances: click points on the map (Esc ends, right-click removes the last point)";
 "Elevation profile of the selected track (double-click a track)" = "Elevation profile of the selected track (double-click a track)";
 "Export the selected track (GPX, KML, CSV)" = "Export the selected track (GPX, KML, CSV)";

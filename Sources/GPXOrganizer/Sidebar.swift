@@ -160,6 +160,7 @@ struct SidebarView: View, Equatable {
                 .buttonStyle(.plain).help(L("Choose a different folder"))
                 Spacer()
                 LoadingBadge().environmentObject(model)
+                FitMapToSelectionSidebarButton(model: model)
                 Button { model.newFolder(in: displayedFolder.map { URL(fileURLWithPath: $0) } ?? model.rootURL) } label: {
                     Image(systemName: "folder.badge.plus").foregroundStyle(.blue)
                 }
@@ -250,5 +251,24 @@ struct LoadingBadge: View {
         if model.loadingCount > 0 {
             HStack(spacing: 4) { ProgressView().controlSize(.small); Text("\(model.loadingCount)").font(.system(size: 13)).monospacedDigit() }
         }
+    }
+}
+
+struct FitMapToSelectionSidebarButton: View {
+    let model: AppModel
+    @AppStorage("fitMapToSelection") private var enabled = true
+
+    var body: some View {
+        Button { enabled.toggle() } label: {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 16))
+                .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(L("Fit map to selection"))
+        .accessibilityLabel(L("Fit map to selection"))
+        .onChange(of: enabled) { value in model.selectionAutoFitPreferenceChanged(enabled: value) }
     }
 }

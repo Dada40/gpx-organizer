@@ -102,6 +102,7 @@ final class AppModel: ObservableObject {
     var fileIconColors: [String: [Double]] = [:]   // icon color chosen in the file (gpxorg:iconcolor)
     var waypointIcons: [String: String] = [:]      // path -> SF Symbol name
     var pendingFit: String?                         // file whose full extent is shown once it has loaded
+    var shouldFitMapToSelection: Bool { UserDefaults.standard.object(forKey: "fitMapToSelection") as? Bool ?? true }
     var searchQuery = ""                           // text of the search field (empty = show the selected folder)
     var waypointRank: [String: Int] = [:]          // path -> color order, for waypoint-only files
     var waypointColors: [String: [Double]] = [:]   // path -> marker color, for files that only contain waypoints
@@ -395,6 +396,17 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(id, forKey: "mapID")
     }
 
+    func selectionAutoFitPreferenceChanged(enabled: Bool) {
+        guard enabled else { pendingFit = nil; return }
+        if multiSelected.count > 1 {
+            let files = multiSelected.compactMap { cache[$0] }
+            if !files.isEmpty { fit(to: files) }
+            return
+        }
+        if let foregroundPath { fitSelection(foregroundPath); return }
+        refreshTracks(fit: true)
+    }
+
     func select(_ id: String?, fit doFit: Bool = true) {
         renameWork?.cancel()               // a pending slow-click rename must not start after the selection moved on
         if wptEdit != nil, id != wptEdit?.url.path { guard confirmLeaveWaypointEdit() else { return } }
@@ -419,7 +431,7 @@ final class AppModel: ObservableObject {
             foregroundPath = id
             showProfile = !(cache[id]?.isWaypointFile == true || waypointColors[id] != nil)     // single click: show the elevation profile (not for waypoints)
             if searchActive { reorderTracks(); viewRevision += 1 } else { refreshTracks(fit: false) }
-            if doFit { fitSelection(id) }
+            if doFit && shouldFitMapToSelection { fitSelection(id) }
         }
     }
 
@@ -446,10 +458,11 @@ final class AppModel: ObservableObject {
         guard m != multiSelected else { return }
         multiSelected = m
         let files = m.compactMap { cache[$0] }
-        if !files.isEmpty { fit(to: files) }
+        if shouldFitMapToSelection, !files.isEmpty { fit(to: files) }
     }
 
     private func fitSelection(_ id: String) {
+        guard shouldFitMapToSelection else { pendingFit = nil; return }
         guard let f = cache[id] else { pendingFit = id; return }
         pendingFit = nil
         func apply() {
@@ -460,7 +473,7 @@ final class AppModel: ObservableObject {
         // the elevation profile may open with this selection and shrink the map: fit again once the new size is known
         let h0 = view.height
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.foregroundPath == id, self.multiSelected.isEmpty, self.view.height != h0 else { return }
+            guard let self, self.shouldFitMapToSelection, self.foregroundPath == id, self.multiSelected.isEmpty, self.view.height != h0 else { return }
             apply()
         }
     }
@@ -468,6 +481,7 @@ final class AppModel: ObservableObject {
     // MARK: tracks
 
     func refreshTracks(fit doFit: Bool) {
+        let doFit = doFit && shouldFitMapToSelection
         if searchActive { runSearch(fit: doFit); return }
         guard let tree, let folder = displayedFolder, let node = tree.find(folder) else { tracks = []; setFiles([]); return }
         if includeSubfolders {
@@ -540,7 +554,7 @@ final class AppModel: ObservableObject {
         tracks = urls.compactMap { cache[$0.path] }
         reorderTracks()
         refreshWaypointKinds()
-        if missing.isEmpty { if doFit { fit(to: tracks) }; return }
+        if missing.isEmpty { if doFit && shouldFitMapToSelection { fit(to: tracks) }; return }
         loadingCount = missing.count
         let wanted = foregroundPath
         Task.detached(priority: .userInitiated) {
@@ -578,13 +592,14 @@ final class AppModel: ObservableObject {
                 self.tracks = urls.compactMap { self.cache[$0.path] }
                 self.reorderTracks()
                 self.refreshWaypointKinds()
-                if doFit { self.fit(to: self.tracks) }
+                if doFit && self.shouldFitMapToSelection { self.fit(to: self.tracks) }
                 else if let w = wanted, let f = self.cache[w] { self.fitIfOffscreenLoaded(f) }
             }
         }
     }
 
     private func fitIfOffscreenLoaded(_ f: GPXFile) {
+        guard shouldFitMapToSelection else { return }
         let bx = view.worldBoxOfView, (x0, y0, x1, y1) = (bx.x0, bx.y0, bx.x1, bx.y1)
         if f.maxX < x0 || f.minX > x1 || f.maxY < y0 || f.minY > y1 { fit(to: [f]) }
     }
@@ -689,10 +704,11 @@ final class AppModel: ObservableObject {
     /// Bring a GPX file into view: select it, zoom so the whole track is visible, show the elevation profile.
     func openTrack(_ id: String, fit doFit: Bool = true) {
         renameWork?.cancel()
-        select(id, fit: doFit)
+        let shouldFit = doFit && shouldFitMapToSelection
+        select(id, fit: shouldFit)
         guard foregroundPath == id else { return }
         if cache[id]?.isWaypointFile == true {
-            if doFit { focusWaypoint(id) } else { showPoints = false; showProfile = false }      // opened from the map: the map stays where it is
+            if shouldFit { focusWaypoint(id) } else { showPoints = false; showProfile = false }      // opened from the map: the map stays where it is
             startWaypointEdit(id); return
         }
         photoStrip = nil                                   // the photos at the bottom give way to the graphs
@@ -701,7 +717,7 @@ final class AppModel: ObservableObject {
         showPoints = true
         startEdit()                       // points panel + direct editing (move / add / delete points)
         updateProfile()
-        if !doFit { return }
+        if !shouldFit { return }
         if let f = cache[id] { fit(to: [f]) }
         else {
             let url = URL(fileURLWithPath: id)
@@ -710,6 +726,7 @@ final class AppModel: ObservableObject {
                 await MainActor.run {
                     guard let f else { return }
                     self.cache[id] = f
+                    guard self.shouldFitMapToSelection, self.foregroundPath == id else { return }
                     if f.isWaypointFile { self.showPoints = false; self.showProfile = false; self.focusWaypoint(id) } else { self.fit(to: [f]) }
                 }
             }

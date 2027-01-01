@@ -11,10 +11,12 @@ extension AppModel {
     /// Called (debounced) when the search field changes. An empty query returns to the selected folder.
     func setSearch(_ q: String) {
         guard q != searchQuery else { return }
+        if wptEdit != nil || edit != nil {
+            guard confirmLeaveAnyEdit() else { if searchQuery.isEmpty { NotificationCenter.default.post(name: .searchCleared, object: nil) }; return }
+        }
         searchQuery = q
-        if wptEdit != nil || edit != nil { guard confirmLeaveAnyEdit() else { return } }
         foregroundPath = nil; showProfile = false
-        if searchActive { refreshTracks(fit: true) } else { refreshTracks(fit: true) }
+        refreshTracks(fit: true)
     }
 
     func clearSearch() {
@@ -61,7 +63,7 @@ extension AppModel {
                 for n in all {
                     var hay = Self.fold(String(n.id.dropFirst(rootPath.count)) + " " + n.url.pathExtension)
                     if let f = self.cache[n.id] {
-                        hay += " " + Self.fold(f.name + " " + (f.isWaypointFile ? "waypoint" : f.kind.title))
+                        hay += " " + Self.fold(f.name + " " + (f.isWaypointFile ? "waypoint " + L("Waypoint") : f.kind.title + " " + L(f.kind.title)))
                         for w in f.waypoints { hay += " " + Self.fold(w.name + " " + w.sym) }
                     }
                     if terms.allSatisfy({ hay.contains($0) }) { hits.append(n) }

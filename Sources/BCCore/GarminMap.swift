@@ -77,7 +77,7 @@ public final class GarminMap: Identifiable {
         let dirName = tag(xml, "Directory") ?? "Product1"
         let productDir = url.appendingPathComponent(dirName)
         guard let entries = try? fm.contentsOfDirectory(atPath: productDir.path) else {
-            unsupportedReason = "Kein Kartenverzeichnis"; return
+            unsupportedReason = "No map folder found"; return
         }
         var numbers: [Int]
         if let tdb = tag(xml, "TDB"), let list = Self.tdbTiles(productDir.appendingPathComponent(tdb).path) {

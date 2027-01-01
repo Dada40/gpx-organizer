@@ -50,7 +50,7 @@ public enum OSMGraphBuilder {
                                 switch (f2, w2) {
                                 case (2, 2): let (q, c) = r.bytes(); forEachPacked(q, c) { keys.append(Int(truncatingIfNeeded: $0)) }
                                 case (3, 2): let (q, c) = r.bytes(); forEachPacked(q, c) { vals.append(Int(truncatingIfNeeded: $0)) }
-                                case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); mem.append(a) }
+                                case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); mem.append(a) }
                                 case (10, 2): let (q, c) = r.bytes(); forEachPacked(q, c) { types.append(Int(truncatingIfNeeded: $0)) }
                                 default: r.skip(w2)
                                 }
@@ -100,7 +100,7 @@ public enum OSMGraphBuilder {
                         guard let attr = tags.attr() else { continue }
                         var n: Int32 = 0
                         var id: Int64 = 0
-                        forEachPacked(refsPtr.0, refsPtr.1) { id += zigzag($0); chunk.refs.append(id); n += 1 }
+                        forEachPacked(refsPtr.0, refsPtr.1) { id &+= zigzag($0); chunk.refs.append(id); n += 1 }
                         if n < 2 { chunk.refs.removeLast(Int(n)); continue }
                         chunk.attr.append(attr); chunk.flags.append(tags.flags()); chunk.id.append(wayId); chunk.refCount.append(n)
                         chunk.wayName.append(chunk.text(String(tags.name.prefix(120))))
@@ -167,9 +167,9 @@ public enum OSMGraphBuilder {
                                     var r = PBReader(dp, dn)
                                     while let (f2, w2) = r.tag() {
                                         switch (f2, w2) {
-                                        case (1, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); ids.append(a) }
-                                        case (8, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); las.append(a) }
-                                        case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); los.append(a) }
+                                        case (1, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); ids.append(a) }
+                                        case (8, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); las.append(a) }
+                                        case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); los.append(a) }
                                         default: r.skip(w2)
                                         }
                                     }
@@ -184,8 +184,8 @@ public enum OSMGraphBuilder {
                                         if j >= ub.count { break }
                                         if ub[j] == ids[i] {
                                             // nano degrees -> 1e-7 degrees
-                                            latP[j] = Int32(truncatingIfNeeded: (Int64(block.latOffset) + gran * las[i]) / 100)
-                                            lonP[j] = Int32(truncatingIfNeeded: (Int64(block.lonOffset) + gran * los[i]) / 100)
+                                            latP[j] = Int32(truncatingIfNeeded: (Int64(block.latOffset) &+ gran &* las[i]) / 100)
+                                            lonP[j] = Int32(truncatingIfNeeded: (Int64(block.lonOffset) &+ gran &* los[i]) / 100)
                                             j += 1
                                         }
                                     }
@@ -240,6 +240,13 @@ public enum OSMGraphBuilder {
         log("\(g.nodeLat.count) junctions")
 
         // ---- edges
+        func add(_ from: Int32, _ to: Int32, _ shape: ArraySlice<(Int32, Int32)>, _ length: Double, _ w: Int) {
+            g.edgeFrom.append(from); g.edgeTo.append(to)
+            g.edgeLen.append(Float(length)); g.edgeAttr.append(wayAttr[w]); g.edgeFlags.append(wayFlags[w])
+            g.edgeName.append(wayName[w]); g.edgeRef.append(wayRef[w])
+            g.edgeShapeStart.append(UInt32(g.shapeLat.count)); g.edgeShapeCount.append(UInt16(shape.count))
+            for s in shape { g.shapeLat.append(s.0); g.shapeLon.append(s.1) }
+        }
         var o = 0
         for w in 0..<wayAttr.count {
             let n = Int(wayRefCount[w])
@@ -256,14 +263,17 @@ public enum OSMGraphBuilder {
                 prevLat = dla; prevLon = dlo; havePrev = true
                 if isJunction[ui] {
                     let here = gid[ui]
-                    if startGraph >= 0 && length > 0 && here != startGraph && shape.count < 65535 {
-                        let e = g.edgeFrom.count
-                        g.edgeFrom.append(startGraph); g.edgeTo.append(here)
-                        g.edgeLen.append(Float(length)); g.edgeAttr.append(wayAttr[w]); g.edgeFlags.append(wayFlags[w])
-                        g.edgeName.append(wayName[w]); g.edgeRef.append(wayRef[w])
-                        g.edgeShapeStart.append(UInt32(g.shapeLat.count)); g.edgeShapeCount.append(UInt16(shape.count))
-                        for s in shape { g.shapeLat.append(s.0); g.shapeLon.append(s.1) }
-                        _ = e
+                    if startGraph >= 0 && length > 0 && shape.count < 65535 {
+                        if here != startGraph { add(startGraph, here, shape[...], length, w) }
+                        else if shape.count >= 2 {
+                            // a loop road (e.g. around a block of houses) that hangs on a single junction: cut in the middle, so both halves are edges
+                            let m = shape.count / 2, mid = Int32(g.nodeLat.count)
+                            g.nodeLat.append(shape[m].0); g.nodeLon.append(shape[m].1)
+                            func deg(_ p: (Int32, Int32)) -> (lat: Double, lon: Double) { (Double(p.0) * 1e-7, Double(p.1) * 1e-7) }
+                            var first = OSMGraph.metres(deg((g.nodeLat[Int(startGraph)], g.nodeLon[Int(startGraph)])), deg(shape[0]))
+                            for i in 1...m { first += OSMGraph.metres(deg(shape[i - 1]), deg(shape[i])) }
+                            add(startGraph, mid, shape[..<m], first, w); add(mid, here, shape[(m + 1)...], max(0.1, length - first), w)
+                        }
                     }
                     startGraph = here; length = 0; shape.removeAll(keepingCapacity: true)
                 } else if startGraph >= 0 {
@@ -306,8 +316,8 @@ public enum OSMGraphBuilder {
                         var r = PBReader(dp, dn)
                         while let (f2, w2) = r.tag() {
                             switch (f2, w2) {
-                            case (8, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); las.append(a) }
-                            case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a += zigzag($0); los.append(a) }
+                            case (8, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); las.append(a) }
+                            case (9, 2): let (q, c) = r.bytes(); var a: Int64 = 0; forEachPacked(q, c) { a &+= zigzag($0); los.append(a) }
                             case (10, 2): let (q, c) = r.bytes(); forEachPacked(q, c) { kv.append(Int(truncatingIfNeeded: $0)) }
                             default: r.skip(w2)
                             }
@@ -328,8 +338,8 @@ public enum OSMGraphBuilder {
                                 if !place.isEmpty { cls = OSMPlaceClass.of(place: place) }
                                 else if natural == "peak" || natural == "volcano" { cls = OSMPlaceClass.peak }
                                 if let cls {
-                                    pc.lat.append(Int32(truncatingIfNeeded: (Int64(block.latOffset) + gran * las[node]) / 100))
-                                    pc.lon.append(Int32(truncatingIfNeeded: (Int64(block.lonOffset) + gran * los[node]) / 100))
+                                    pc.lat.append(Int32(truncatingIfNeeded: (Int64(block.latOffset) &+ gran &* las[node]) / 100))
+                                    pc.lon.append(Int32(truncatingIfNeeded: (Int64(block.lonOffset) &+ gran &* los[node]) / 100))
                                     pc.cls.append(UInt8(cls)); pc.name.append(String(name.prefix(120)))
                                 }
                             }
@@ -374,8 +384,8 @@ public enum OSMGraphBuilder {
                 cells.insert(OSMGraph.key(latCell: c.0, lonCell: c.1))
                 if i > 0 {
                     let d = OSMGraph.metres(pts[i - 1], pts[i])
-                    if d > 400 {
-                        let steps = Int(d / 400)
+                    if d > 200 {                                  // (a cell is about 1.1 km high, but near the pole circle only 400 m wide)
+                        let steps = Int(d / 200)
                         for s in 1..<(steps + 1) {
                             let t = Double(s) / Double(steps + 1)
                             let c2 = OSMGraph.cellOf(lat: pts[i - 1].lat + (pts[i].lat - pts[i - 1].lat) * t, lon: pts[i - 1].lon + (pts[i].lon - pts[i - 1].lon) * t)

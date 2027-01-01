@@ -47,9 +47,9 @@ The most important idea: **your folders are the database.** What you see in the 
 - **Move a file to another folder:** drag it onto a folder in the folder tree. Hold the mouse on a closed folder for a second and it opens, so you can reach sub-folders. The folder you dragged from stays on the screen, so you can go on moving more files.
 - **Copy a file instead of moving it:** hold the <kbd>⌥</kbd> key (Option) while dragging. The pointer shows a **+**.
 - **Move or copy folders:** the same way, drag a folder onto another folder.
-- **Rename:** click a marked file or folder a second time (slowly), or press <kbd>Return</kbd>, then type the new name. Or right-click → *Rename …*.
+- **Rename:** click a marked file or folder a second time (slowly), or press <kbd>Return</kbd>, then type the new name. Or right-click → *Rename …* (for a folder: *Rename Folder …*).
 - **New folder:** right-click a folder → *New Folder …*.
-- **Delete:** right-click → *Delete …*. Files and folders only go to the **Trash**, so you can always put them back.
+- **Delete:** right-click → *Delete …* (for a folder: *Delete Folder …*). Files and folders only go to the **Trash**, so you can always put them back.
 - **Merge tracks:** select several files, right-click → *Merge … Files …*. A new file is created; the originals stay.
 - **Sort:** the menu above the file list sorts by name, icon group, type or date. *Reverse Order* turns any of them around.
 - **Search:** type into the search field above the list. The program searches the folder shown (and its subfolders when **Show tracks in subfolders** is on): file names, folder names, kinds of track and the names inside the files. Clear the field to return.
@@ -77,6 +77,10 @@ The most important idea: **your folders are the database.** What you see in the 
 
 Tracks from watches (FIT files) are never changed themselves: when you edit one, the result is saved as a new GPX file next to it.
 
+**Many points?** Recorded tracks often have thousands of points, most of them on straight stretches. Right-click a track (in the list or on the map) and choose **Thin Out Track …**: points that are not needed are removed, corners and turn-offs stay exactly where they are. You choose how far the new track may be away from the old one at most (3 m is a good value) and see at once how many points remain. The original goes to the Trash first.
+
+**A calm film:** in a 3D video the figure drives several kilometres in a few seconds, so every small bend becomes a jerk. Choose **Thin Out Track …** and switch on **Smooth movement (for films)**: the track becomes a soft line without wiggles. *Average over* sets how strong: 1 km suits the suggested route duration, take less for a slow film and more for a very fast one. The smoothed line no longer lies exactly on the road, so it is saved as a new file next to your recording. Export the video from that file.
+
 ## Markers (waypoints)
 
 Right-click the map → *New Marker* (or <kbd>⌘</kbd>-click). Give it a name, a description, an icon and a color. You decide whether it goes into a new file or into a file you already have. Markers can be dragged to move them; double-click one to edit it.
@@ -103,7 +107,7 @@ With Garmin maps the route is calculated on your computer; with online maps the 
 Connect the device with a **USB data cable** (a charging-only cable does not work). Then use **File → Connect to Garmin …** or the cable button at the left of the toolbar. The window has two tabs.
 
 **Import from Device** – bring your rides to the computer
-- You see all activities on the device. Those that are not yet in your folders are marked. Choose the ones you want and click **Download**. They go to the folder *Garmin* in your main folder.
+- You see all activities on the device with their date and length. The lengths of activities that are not yet on your disk appear one after the other, as they are read from the device. Those that are not yet in your folders are marked. Choose the ones you want and click **Download**. They go to the folder *Garmin* in your main folder. You can rename these files or move them to other folders inside your main folder: the program still knows them. **as GPX** means that you have the ride as a GPX file, but not as the original file of the watch.
 - Nothing on the device is changed or deleted.
 
 **Send to Device** – take routes and tracks along
@@ -113,12 +117,12 @@ Connect the device with a **USB data cable** (a charging-only cable does not wor
 
 If the device is not found: check the cable, wake up the device, on a bike computer choose the USB mode *Garmin* / *Mass Storage* if it asks, and quit programs like Garmin Express that may be using it.
 
-The connection to a watch sometimes takes a little time and several attempts (*Look Again*). Before you connect, quit all other programs that reach for the device and that may even start by themselves when it is plugged in, for example Android File Transfer or Garmin Express.
+After you plug it in, a watch needs about 45 seconds until it changes to file transfer by itself; the dialog shows this, waits and connects on its own. Only one program at a time can use a watch. If another one has it (for example Garmin Express, Garmin BaseCamp or a program for MTP devices), the dialog names it and offers to quit it; the connection is then made by itself. Programs that start by themselves when a watch is plugged in do not get in the way when the dialog is already open.
 
 ## Komoot
 
 **File → Connect to Komoot …** has two tabs.
-- **Import:** shows your Komoot tours. Those not yet on your computer are marked; choose a year or take everything, then download them into the folder *Komoot*.
+- **Import:** shows your Komoot tours. Those not yet on your computer are marked; choose a year or take everything, then download them into the folder *Komoot*. Tours that you renamed, moved or edited afterwards are still known.
 - **Export:** sends a selected track to Komoot as a new tour.
 
 You sign in with your Komoot e-mail and password; they are kept only in the macOS keychain. The program never changes or deletes anything that already exists on Komoot. Komoot does not officially offer this connection, so it may stop working one day.
@@ -126,8 +130,8 @@ You sign in with your Komoot e-mail and password; they are kept only in the macO
 ## Statistics and duplicates
 
 The **Statistics** menu has two helpers:
-- **Track Statistics …** shows how many tracks you have, the distance, the ascent and the time, per folder, per year or per month, with a bar chart.
-- **Find Duplicate Tracks …** finds files that contain the same recording twice. Click a name to see it in the main window, then move the extra copies to the Trash. The suggested one to keep is marked with a star.
+- **Track Statistics …** shows how many tracks you have, the distance, the ascent and the time, per folder, per year or per month, with a bar chart. It counts the tracks of the folder that is marked in the folder tree, with its sub-folders. To see another folder, mark it and choose the command again, or click the folder button at the top left of the window.
+- **Find Duplicate Tracks …** finds files that contain the same recording twice, in all your folders. Click a name to see it in the main window, then move the extra copies to the Trash. The suggested one to keep is marked with a star.
 
 ## Several windows
 

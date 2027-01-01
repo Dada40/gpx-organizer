@@ -44,7 +44,7 @@ final class SpaceMouse {
         if lib == nil { lib = dlopen("/Library/Frameworks/3DconnexionClient.framework/3DconnexionClient", RTLD_LAZY) }
         guard let lib, let a = dlsym(lib, "SetConnexionHandlers"), let b = dlsym(lib, "RegisterConnexionClient"),
               let c = dlsym(lib, "UnregisterConnexionClient"), let d = dlsym(lib, "CleanupConnexionHandlers") else {
-            log("library or symbols missing: \(String(cString: dlerror()))"); return
+            log("library or symbols missing: \(dlerror().map { String(cString: $0) } ?? "-")"); return
         }
         let setHandlers = unsafeBitCast(a, to: SetHandlersFn.self)
         let register = unsafeBitCast(b, to: RegisterFn.self)

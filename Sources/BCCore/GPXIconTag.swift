@@ -18,7 +18,8 @@ public enum GPXIconTag {
         if let r = s.range(of: "<metadata>\\s*</metadata>", options: .regularExpression) { s.removeSubrange(r) }
         let fragment = keys.compactMap { k -> String? in
             guard let v = values[k], let value = v else { return nil }
-            return "<\(prefix):\(k)>\(value)</\(prefix):\(k)>"
+            let esc = value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+            return "<\(prefix):\(k)>\(esc)</\(prefix):\(k)>"
         }.joined()
         if fragment.isEmpty { return isWellFormed(s) ? s : nil }
 
@@ -38,6 +39,8 @@ public enum GPXIconTag {
             } else {
                 s.insert(contentsOf: "<extensions>\(fragment)</extensions>", at: me.lowerBound)
             }
+        } else if let m = s.range(of: "<metadata\\s*/>", options: .regularExpression) {
+            s.replaceSubrange(m, with: "<metadata><extensions>\(fragment)</extensions></metadata>")
         } else if s.range(of: "<metadata") != nil {
             return nil                                                  // unusual metadata element: leave the file alone
         } else {

@@ -57,7 +57,7 @@ extension AppModel {
     /// Moves a folder (with everything in it) to the Trash after asking.
     func trashFolder(_ url: URL) {
         guard url.path != rootURL.path else { return }
-        if let e = edit?.url.path, e.hasPrefix(url.path + "/") {
+        if openForEditing([url.path]) != nil {
             let a = NSAlert(); a.messageText = L("A file in “%@” is currently being edited.", "\(url.lastPathComponent)")
             a.informativeText = L("Finish editing first (Esc), then you can delete the folder."); a.runModal(); return
         }
@@ -122,12 +122,12 @@ extension AppModel {
                     let a = NSAlert(); a.messageText = L("A folder cannot be placed inside itself.")
                     a.informativeText = L("“%@” was not moved.", "\(src.lastPathComponent)"); a.runModal(); continue
                 }
-                if let e = edit?.url.path, e.hasPrefix(s + "/") {
+                if isMove, openForEditing([s]) != nil {
                     let a = NSAlert(); a.messageText = L("A file in “%@” is currently being edited.", "\(src.lastPathComponent)")
                     a.informativeText = L("Finish editing first (Esc), then you can move the folder."); a.runModal(); continue
                 }
             }
-            if isMove, edit?.url.path == src.path {
+            if isMove, !isDir, openForEditing([src.path]) != nil {
                 let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(src.lastPathComponent)")
                 a.informativeText = L("Finish editing first (Esc), then you can move the file."); a.runModal(); continue
             }
@@ -162,7 +162,10 @@ extension AppModel {
             }
             do {
                 if isMove && isDir { try fm.moveItem(at: src, to: dst); folderMoved(from: src.path, to: dst.path) }
-                else if isMove { try fm.moveItem(at: src, to: dst); remapFileState(from: src.path, to: dst.path); cache.removeValue(forKey: src.path); styles[dst.path] = styles.removeValue(forKey: src.path); fileIcons[dst.path] = fileIcons.removeValue(forKey: src.path) }
+                else if isMove { try fm.moveItem(at: src, to: dst); remapFileState(from: src.path, to: dst.path); cache.removeValue(forKey: src.path); styles[dst.path] = styles.removeValue(forKey: src.path); fileIcons[dst.path] = fileIcons.removeValue(forKey: src.path)
+                    if foregroundPath == src.path { foregroundPath = nil; showProfile = false }
+                    if selection == src.path { selection = nil }
+                }
                 else { try fm.copyItem(at: src, to: dst) }
                 imported.append(dst.path)
             } catch {

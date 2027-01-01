@@ -10,8 +10,10 @@ extension AppModel {
         let x0 = xs.min()!, x1 = xs.max()!, y0 = ys.min()!, y1 = ys.max()!
         let w = max(x1 - x0, 2e-7), h = max(y1 - y0, 2e-7)
         let ws = min(Double(view.width) * 0.8 / w, Double(view.height) * 0.8 / h)
-        view.mx = (x0 + x1) / 2; view.my = (y0 + y1) / 2
-        view.worldSize = max(1024.0, min(67108864.0, ws))
+        var v = view                                       // set at once: every change of the view is evaluated for the graph
+        v.mx = (x0 + x1) / 2; v.my = (y0 + y1) / 2
+        v.worldSize = max(1024.0, min(67108864.0, ws))
+        view = v
         viewRevision += 1
     }
 

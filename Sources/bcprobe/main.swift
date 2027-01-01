@@ -308,7 +308,7 @@ if args[1] == "wpt" {
     print(WptText.insert("<wpt lat=\"9\" lon=\"9\"><name>N</name></wpt>", into: t)!)
     print("--- move 1"); print(WptText.move(1, lat: 7.5, lon: 8.5, in: t)!.components(separatedBy: "\n")[4])
     print("--- remove 0"); print(WptText.remove(0, in: t)!.components(separatedBy: "\n").prefix(5).joined(separator: "\n"))
-    print("kept:", WptText.keptChildren(of: WptText.ranges(in: t).first.map { String(t[$0]) } ?? ""))
+    print("ele, time:", ["ele", "time"].map { k in WptText.ranges(in: t).first.flatMap { WptText.childText(k, of: String(t[$0])) } ?? "-" })
 }
 
 if args[1] == "wptfile" {          // bcprobe wptfile <file.gpx>: adds a test marker with extensions

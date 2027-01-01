@@ -12,11 +12,14 @@ public enum TrackPointText {
         let openEnd: String.Index                    // just after the '>' of the opening tag
     }
 
-    private static func attr(_ tag: Substring, _ name: String) -> Double? {
-        guard let a = tag.range(of: name + "=\"") else { return nil }
-        let rest = tag[a.upperBound...]
-        guard let q = rest.firstIndex(of: "\"") else { return nil }
-        return Double(rest[..<q])
+    static func attr(_ tag: Substring, _ name: String) -> Double? {
+        for quote in ["\"", "'"] {
+            guard let a = tag.range(of: name + "=" + quote) else { continue }
+            let rest = tag[a.upperBound...]
+            guard let q = rest.firstIndex(of: Character(quote)) else { return nil }
+            return Double(rest[..<q].trimmingCharacters(in: .whitespaces))
+        }
+        return nil
     }
 
     /// All track and route points in file order (points with impossible coordinates are left out).

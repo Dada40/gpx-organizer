@@ -79,8 +79,11 @@ extension AppModel {
     private func wptXML(_ d: MarkerDraft) -> String {
         var w = GPXWaypoint(point: GPXPoint(lat: d.lat, lon: d.lon), name: d.name, desc: d.desc, sym: d.keptSym.isEmpty ? "Waypoint" : d.keptSym)
         w.markerIcon = d.iconID; w.markerColor = d.colorHex; w.markerSize = MarkerDraft.sizes[d.sizeIndex]
+        if !d.keptElement.isEmpty, let s = {          // an existing marker: everything the program does not know stays in it
+            var u = w; u.point.ele = WptText.childText("ele", of: d.keptElement).flatMap { Double($0) }; u.point.time = WptText.childText("time", of: d.keptElement)
+            return WptText.updated(d.keptElement, with: u)
+        }() { return s }
         var s = "<wpt lat=\"\(String(format: "%.7f", d.lat))\" lon=\"\(String(format: "%.7f", d.lon))\">"
-        s += WptText.keptChildren(of: d.keptElement)
         if !d.name.isEmpty { s += "<name>\(esc(d.name))</name>" }
         if !d.desc.isEmpty { s += "<desc>\(esc(d.desc))</desc>" }
         s += "<sym>\(esc(w.sym))</sym>" + w.extensionsXML() + "</wpt>"
@@ -91,14 +94,24 @@ extension AppModel {
         let a = NSAlert(); a.messageText = L("The marker could not be saved"); a.informativeText = msg; a.runModal()
     }
 
+    /// The file is not as it was when it was loaded (changed by another program): the place of the marker in it may be another one's.
+    private func changedMeanwhile() { fail(L("The file has changed in the meantime")); markerDraft = nil; reloadTree() }
+
+    /// True when the n-th waypoint of the file is still the marker that the map shows.
+    private func isSame(_ file: String, _ index: Int, in text: String) -> Bool {
+        guard let w = cache[file]?.waypoints.first(where: { $0.index == index }), let p = WptText.position(index, in: text) else { return false }
+        return abs(Merc.x(lon: p.lon) - w.x) < 1e-8 && abs(Merc.y(lat: p.lat) - w.y) < 1e-8
+    }
+
     /// Writes the sheet's marker: a new file, added to a file, or the changed marker of a file.
     func saveMarker(_ d: MarkerDraft) {
         let fm = FileManager.default
         if let e = d.editing {
             let url = URL(fileURLWithPath: e.file)
-            guard let text = try? String(contentsOf: url, encoding: .utf8), let out = WptText.replace(e.index, with: wptXML(d), in: text) else {
-                fail(L("The file could not be changed.")); return
-            }
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { fail(L("The file could not be changed.")); return }
+            let r = WptText.ranges(in: text)
+            guard r.indices.contains(e.index), String(text[r[e.index]]) == d.keptElement else { changedMeanwhile(); return }
+            guard let out = WptText.replace(e.index, with: wptXML(d), in: text) else { fail(L("The file could not be changed.")); return }
             guard trashCopyOfOriginal(url) else { fail(L("The original could not be moved to the Trash; nothing was changed.")); return }
             do { try out.writeKeepingMetadata(to: url) } catch { fail(error.localizedDescription); return }
             markerDraft = nil
@@ -149,8 +162,9 @@ extension AppModel {
     func moveMarker(file: String, index: Int, lat: Double, lon: Double) {
         defer { MarkerDrag.hidden = nil; viewRevision += 1 }
         let url = URL(fileURLWithPath: file)
-        guard let text = try? String(contentsOf: url, encoding: .utf8), let out = WptText.move(index, lat: lat, lon: lon, in: text),
-              trashCopyOfOriginal(url) else { fail(L("The file could not be changed.")); return }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { fail(L("The file could not be changed.")); return }
+        guard isSame(file, index, in: text) else { changedMeanwhile(); return }
+        guard let out = WptText.move(index, lat: lat, lon: lon, in: text), trashCopyOfOriginal(url) else { fail(L("The file could not be changed.")); return }
         do { try out.writeKeepingMetadata(to: url) } catch { fail(error.localizedDescription); return }
         if let f = cache[file], let i = f.waypoints.firstIndex(where: { $0.index == index }) {
             let o = f.waypoints[i]
@@ -169,7 +183,9 @@ extension AppModel {
         a.addButton(withTitle: L("Delete")); a.addButton(withTitle: L("Cancel"))
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let url = URL(fileURLWithPath: file)
-        guard let text = try? String(contentsOf: url, encoding: .utf8), let out = WptText.remove(index, in: text), trashCopyOfOriginal(url) else {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { fail(L("The file could not be changed.")); return }
+        guard isSame(file, index, in: text) else { changedMeanwhile(); return }
+        guard let out = WptText.remove(index, in: text), trashCopyOfOriginal(url) else {
             fail(L("The file could not be changed.")); return
         }
         do { try out.writeKeepingMetadata(to: url) } catch { fail(error.localizedDescription); return }

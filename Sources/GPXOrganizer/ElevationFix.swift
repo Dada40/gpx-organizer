@@ -26,6 +26,10 @@ extension AppModel {
         guard !gpx.isEmpty else {
             let a = NSAlert(); a.messageText = L("Only GPX files can get new elevation data."); a.runModal(); return
         }
+        if let e = openForEditing(gpx) {
+            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(URL(fileURLWithPath: e).lastPathComponent)")
+            a.informativeText = L("Finish editing first (Esc)."); a.runModal(); return
+        }
         elevationFix = ElevationFixDraft(ids: gpx)
     }
 

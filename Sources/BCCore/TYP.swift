@@ -19,7 +19,7 @@ public final class TYPStyles {
         guard f.size > 0x5B, f.string(2, 10) == "GARMIN TYP" else { return nil }
         let lineData = f.u32(0x1F), polyData = f.u32(0x27)
         func section(_ i: Int) -> (off: Int, mod: Int, size: Int) {
-            (f.u32(0x33 + i * 10), f.u16(0x33 + i * 10 + 4), f.u32(0x33 + i * 10 + 6))
+            (f.u32(0x33 + i * 10), f.u16(0x33 + i * 10 + 4), min(f.size, f.u32(0x33 + i * 10 + 6)))
         }
         func key(_ t16: Int) -> Int {
             let typ = (t16 >> 5) & 0x7F, sub = t16 & 0x1F

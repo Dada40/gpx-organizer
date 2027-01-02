@@ -559,7 +559,11 @@ final class AppModel: ObservableObject {
         tracks = urls.compactMap { cache[$0.path] }
         reorderTracks()
         refreshWaypointKinds()
-        if missing.isEmpty { if doFit { fit(to: tracks) }; return }
+        if missing.isEmpty {
+            loadingCount = 0
+            if doFit { fit(to: tracks) }
+            return
+        }
         loadingCount = missing.count
         let wanted = foregroundPath
         Task.detached(priority: .userInitiated) {

@@ -73,7 +73,7 @@ enum GarminSymbols {
 extension AppModel {
     /// Opens the waypoint editor for a waypoint-only file.
     func startWaypointEdit(_ id: String) {
-        guard wptEdit == nil || wptEdit?.url.path == id else { return }
+        guard wptEdit == nil else { return }            // already open (a second double-click must not throw away what was changed)
         guard let doc = GPXDocument.parse(URL(fileURLWithPath: id)), doc.tracks.isEmpty else { return }
         let s = WaypointEditSession(url: URL(fileURLWithPath: id), doc: doc)
         s.onChange = { [weak self] in self?.viewRevision += 1 }
@@ -171,7 +171,7 @@ struct WaypointPanel: View {
                     TextField("Name", text: binding(i, { $0.name }, { session.setName($0, $1) }))
                     TextField("Description", text: binding(i, { $0.desc }, { session.setDesc($0, $1) }))
                     Picker("Symbol", selection: binding(i, { $0.sym.isEmpty ? "Waypoint" : $0.sym }, { session.setSym($0, $1) })) {
-                        ForEach(GarminSymbols.all, id: \.self) { s in
+                        ForEach((w.sym.isEmpty || GarminSymbols.all.contains(w.sym) ? [] : [w.sym]) + GarminSymbols.all, id: \.self) { s in      // (also the file's own symbol)
                             Label {
                                 Text(s)
                             } icon: {

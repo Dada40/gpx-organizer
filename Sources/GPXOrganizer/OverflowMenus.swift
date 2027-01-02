@@ -16,8 +16,7 @@ final class OverflowMenus: NSObject, NSMenuDelegate {
         @objc func fire() { run() }
     }
     private var actions: [Action] = []                      // kept alive while the menu exists
-    private var itemGroup: [ObjectIdentifier: Int] = [:]    // submenu -> group
-    private var models: [ObjectIdentifier: AppModel] = [:]  // submenu -> model of its window
+    private var lasting: [Action] = []                      // those of the entries that are made only once (a menu item does not keep its target)
 
     /// The marker that tells that an item got its menu from here.
     private static let marker = "gpxorg-overflow"
@@ -43,15 +42,13 @@ final class OverflowMenus: NSObject, NSMenuDelegate {
             mi.representedObject = Self.marker
             if g == 3 {                                      // measuring: one button, no submenu
                 let a = Action { [weak model] in model?.toggleMeasure() }
-                actions.append(a)
+                lasting.append(a)
                 mi.target = a; mi.action = #selector(Action.fire)
                 mi.title = L("Measure")
             } else {
                 let sub = NSMenu(title: mi.title)
                 sub.delegate = self
                 sub.autoenablesItems = false
-                itemGroup[ObjectIdentifier(sub)] = g
-                models[ObjectIdentifier(sub)] = model
                 mi.submenu = sub
             }
             Self.swizzleIfNeeded(type(of: item))
@@ -158,7 +155,7 @@ final class OverflowMenus: NSObject, NSMenuDelegate {
         default:
             return [item(L("Search"), symbol: "magnifyingglass") { NotificationCenter.default.post(name: .searchPlace, object: nil) },
                     item(L("Route"), symbol: "arrow.triangle.turn.up.right.diamond", checked: model.plan != nil) {
-                        model.plan != nil ? model.stopPlanning() : model.startPlanning() }]
+                        model.plan != nil ? model.closePlanning() : model.startPlanning() }]
         }
     }
 }

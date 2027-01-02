@@ -22,6 +22,8 @@ public struct GPXWaypoint {
     public var markerIcon: String?
     public var markerColor: String?      // "RRGGBB"
     public var markerSize: Double?       // factor: 0.8 / 1 / 1.4
+    /// The element as it stands in the file: what the program does not know (comment, links, Garmin's address …) is kept when it is saved.
+    public var element: String?
     public init(point: GPXPoint, name: String, desc: String = "", sym: String = "") {
         self.point = point; self.name = name; self.desc = desc; self.sym = sym
     }
@@ -43,6 +45,8 @@ public struct GPXTrackData {
     public var name: String
     public var isRoute: Bool
     public var segments: [[GPXPoint]]
+    public var type: String?                  // <type> (kind of activity) and <desc>, kept when the file is saved again
+    public var desc: String?
     public init(name: String, isRoute: Bool, segments: [[GPXPoint]]) { self.name = name; self.isRoute = isRoute; self.segments = segments }
 }
 
@@ -80,7 +84,13 @@ public struct GPXDocument {
     public var color: String?
     public var iconColor: String?
     public var width: String?
+    /// The file is damaged: it could only be read up to a certain place. What comes after it would be lost when this is saved.
+    public var isIncomplete = false
+    /// Name space declarations of the file (needed for the kept parts of the waypoints).
+    public var namespaces: [String: String] = [:]
 
+    /// Numbers of the Komoot tours this file was made from: kept when it is saved again, so that the import knows that they are on disk.
+    public var komootTours: [String] = []
     public init(name: String) { self.name = name }
 
     public var pointCount: Int { tracks.reduce(0) { $0 + $1.segments.reduce(0) { $0 + $1.count } } }
@@ -94,7 +104,17 @@ public struct GPXDocument {
         let p = XMLParser(data: data)
         p.delegate = d
         p.parse()
+        d.doc.isIncomplete = !d.sawEnd              // (small errors that do not stop the reading, e.g. an undeclared prefix, do not count)
         d.flush()
+        // the waypoints keep their original text (only when the count agrees: same order, nothing skipped)
+        if !d.doc.waypoints.isEmpty, let text = String(data: data, encoding: .utf8) {
+            let r = WptText.ranges(in: text)
+            if r.count == d.doc.waypoints.count { for i in r.indices { d.doc.waypoints[i].element = String(text[r[i]]) } }
+        }
+        // the track color of BaseCamp files is kept as the color of the file
+        if d.doc.color == nil, let c = d.displayColor.flatMap({ GPXFile.garminColors[$0] }) {
+            d.doc.color = String(format: "%02X%02X%02X", Int((c.0 * 255).rounded()), Int((c.1 * 255).rounded()), Int((c.2 * 255).rounded()))
+        }
         return d.doc.tracks.isEmpty && d.doc.waypoints.isEmpty ? nil : d.doc
     }
 
@@ -107,22 +127,48 @@ public struct GPXDocument {
         var pt = GPXPoint(lat: 0, lon: 0)
         var wptName = "", wptDesc = "", wptSym = "", wptIcon: String?, wptColor: String?, wptSize: Double?
         var metaNameSet = false
+        var displayColor: String?
+        var sawEnd = false                          // </gpx>
         init(name: String) { doc = GPXDocument(name: name) }
 
+        // a route is put together when all its points are known (see RouteShape)
+        private var stops: [(point: GPXPoint, shape: [(lat: Double, lon: Double)])] = []
+        private var shape: [(lat: Double, lon: Double)] = []
+        private func addRoute() {
+            guard !stops.isEmpty else { return }
+            let all = stops
+            stops = []
+            if let line = RouteShape.line(all.map { .init(lat: $0.point.lat, lon: $0.point.lon, ele: $0.point.ele, shape: $0.shape) }) {
+                curSeg += line.map { GPXPoint(lat: $0.lat, lon: $0.lon, ele: $0.ele) }
+                curTrack?.isRoute = false               // a complete line: it is edited, exported and saved as a track
+            } else { curSeg += all.map(\.point) }
+        }
+
         func flushSeg() {
+            addRoute()
             if !curSeg.isEmpty { curTrack?.segments.append(curSeg) }
             curSeg = []
         }
+        private func note(_ ids: [String]) { for id in ids where !doc.komootTours.contains(id) { doc.komootTours.append(id) } }
+        func parser(_ parser: XMLParser, foundComment comment: String) { if comment.contains("komoot-tour:") { note(KomootMatch.numbers(in: comment)) } }
         func flush() { flushSeg(); if let t = curTrack, !t.segments.isEmpty { doc.tracks.append(t) }; curTrack = nil }
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
             stack.append(name); text = ""
+            if stack.contains("rtept"), RouteShape.isShapePoint(name) {
+                if let la = Double(a["lat"] ?? ""), let lo = Double(a["lon"] ?? "") { shape.append((la, lo)) }
+                return
+            }
+            if name == "rtept" { shape = [] }
             switch name {
+            case "link": if !stack.contains("wpt") { note(KomootMatch.numbers(in: a["href"] ?? "")) }
+            case "gpx": for (k, v) in a where k.hasPrefix("xmlns:") { doc.namespaces[String(k.dropFirst(6))] = v }
             case "trk": flush(); curTrack = GPXTrackData(name: "", isRoute: false, segments: [])
             case "rte": flush(); curTrack = GPXTrackData(name: "", isRoute: true, segments: [])
             case "trkseg": flushSeg()
             case "trkpt", "rtept", "wpt":
-                pt = GPXPoint(lat: Double(a["lat"] ?? "") ?? 0, lon: Double(a["lon"] ?? "") ?? 0)
+                let none = name == "wpt" ? 0 : Double.nan            // (a track point without a position is left out, see below)
+                pt = GPXPoint(lat: Double(a["lat"] ?? "") ?? none, lon: Double(a["lon"] ?? "") ?? none)
                 wptName = ""; wptDesc = ""; wptSym = ""; wptIcon = nil; wptColor = nil; wptSize = nil
             default: break
             }
@@ -138,16 +184,17 @@ public struct GPXDocument {
         }
         func parser(_ parser: XMLParser, foundCharacters s: String) {
             if let l = stack.last, Self.ext(l) != nil { text += s; return }
-            if let l = stack.last, ["name", "ele", "time", "desc", "sym", "gpxorg:icon", "gpxorg:iconcolor", "gpxorg:color", "gpxorg:width", "gpxorg:micon", "gpxorg:mcolor", "gpxorg:msize"].contains(l) { text += s }
+            if let l = stack.last, ["name", "ele", "time", "desc", "sym", "type", "gpxx:DisplayColor", "gpxtrx:DisplayColor", "gpxorg:icon", "gpxorg:iconcolor", "gpxorg:color", "gpxorg:width", "gpxorg:micon", "gpxorg:mcolor", "gpxorg:msize"].contains(l) { text += s }
         }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
             defer { stack.removeLast() }
             let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let parent = stack.count >= 2 ? stack[stack.count - 2] : ""
-            if let k = Self.ext(name), let v = Double(t) {
+            if let k = Self.ext(name), let v = Double(t), v.isFinite {
                 switch k { case 1: pt.hr = v; case 2: pt.cad = v; default: pt.power = v }
             }
             switch name {
+            case "gpx": sawEnd = true
             case "gpxorg:icon": if !t.isEmpty { doc.icon = t }
             case "gpxorg:color": if !t.isEmpty { doc.color = t }
             case "gpxorg:iconcolor": if !t.isEmpty { doc.iconColor = t }
@@ -155,16 +202,20 @@ public struct GPXDocument {
             case "gpxorg:micon": wptIcon = t.isEmpty ? nil : t
             case "gpxorg:mcolor": wptColor = t.isEmpty ? nil : t
             case "gpxorg:msize": wptSize = Double(t)
-            case "ele": pt.ele = Double(t)
+            case "ele": pt.ele = Double(t).flatMap { $0.isFinite ? $0 : nil }
+            case "gpxx:DisplayColor", "gpxtrx:DisplayColor": if displayColor == nil { displayColor = t }
+            case "type": if parent == "trk" || parent == "rte", !t.isEmpty { curTrack?.type = t }
             case "time": if parent == "trkpt" || parent == "rtept" || parent == "wpt" { pt.time = t }
-            case "desc": if parent == "wpt" { wptDesc = t }
+            case "desc": if parent == "wpt" { wptDesc = t } else if parent == "trk" || parent == "rte", !t.isEmpty { curTrack?.desc = t }
             case "sym": if parent == "wpt" { wptSym = t }
             case "name":
                 if parent == "wpt" { wptName = t }
                 else if parent == "trk" || parent == "rte" { curTrack?.name = t }
                 else if parent == "metadata" && !metaNameSet && !t.isEmpty { doc.name = t; metaNameSet = true }
-            case "trkpt", "rtept":
+            case "trkpt":
                 if abs(pt.lat) <= 90, abs(pt.lon) <= 180 { curSeg.append(pt) }
+            case "rtept":
+                if abs(pt.lat) <= 90, abs(pt.lon) <= 180 { stops.append((pt, shape)) }
             case "wpt":
                 var w = GPXWaypoint(point: pt, name: wptName, desc: wptDesc, sym: wptSym)
                 w.markerIcon = wptIcon; w.markerColor = wptColor; w.markerSize = wptSize
@@ -185,7 +236,11 @@ public struct GPXDocument {
 
     public func xml() -> String {
         var o = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        o += "<gpx version=\"1.1\" creator=\"GPX Organizer\" xmlns=\"http://www.topografix.com/GPX/1/1\" xmlns:\(GPXIconTag.prefix)=\"\(GPXIconTag.namespace)\" xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1\">\n"
+        for id in komootTours { o += KomootMatch.note(id) + "\n" }
+        o += "<gpx version=\"1.1\" creator=\"GPX Organizer\" xmlns=\"http://www.topografix.com/GPX/1/1\" xmlns:\(GPXIconTag.prefix)=\"\(GPXIconTag.namespace)\" xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1\""
+        let kept = waypoints.contains { $0.element != nil } ? namespaces.filter { $0.key != GPXIconTag.prefix && $0.key != "gpxtpx" } : [:]
+        for (k, v) in kept.sorted(by: { $0.key < $1.key }) { o += " xmlns:\(k)=\"\(Self.esc(v))\"" }
+        o += ">\n"
         var inner = ""
         if let v = icon { inner += "<gpxorg:icon>\(Self.esc(v))</gpxorg:icon>" }
         if let v = iconColor { inner += "<gpxorg:iconcolor>\(Self.esc(v))</gpxorg:iconcolor>" }
@@ -213,6 +268,7 @@ public struct GPXDocument {
             return s
         }
         for w in waypoints {
+            if let old = w.element, let e = WptText.updated(old, with: w) { o += "  " + e + "\n"; continue }
             var extra = ""
             if !w.name.isEmpty { extra += "<name>\(Self.esc(w.name))</name>" }
             if !w.desc.isEmpty { extra += "<desc>\(Self.esc(w.desc))</desc>" }
@@ -220,15 +276,17 @@ public struct GPXDocument {
             extra += w.extensionsXML()
             o += pt("wpt", w.point, indent: "  ", extra: extra)
         }
+        func head(_ t: GPXTrackData) -> String {          // (in the order the format asks for)
+            (t.name.isEmpty ? "" : "    <name>\(Self.esc(t.name))</name>\n")
+                + (t.desc.map { "    <desc>\(Self.esc($0))</desc>\n" } ?? "") + (t.type.map { "    <type>\(Self.esc($0))</type>\n" } ?? "")
+        }
         for t in tracks {
             if t.isRoute {
-                o += "  <rte>\n"
-                if !t.name.isEmpty { o += "    <name>\(Self.esc(t.name))</name>\n" }
+                o += "  <rte>\n" + head(t)
                 for seg in t.segments { for p in seg { o += pt("rtept", p, indent: "    ") } }
                 o += "  </rte>\n"
             } else {
-                o += "  <trk>\n"
-                if !t.name.isEmpty { o += "    <name>\(Self.esc(t.name))</name>\n" }
+                o += "  <trk>\n" + head(t)
                 for seg in t.segments {
                     o += "    <trkseg>\n"
                     for p in seg { o += pt("trkpt", p, indent: "      ") }
@@ -297,8 +355,9 @@ public struct GPXDocument {
             sm = e
             var lo = 0, hi = 0
             for i in 0..<e.count {
-                while hi < e.count, rawD[hi] <= rawD[i] + 50 { hi += 1 }
-                while lo < i, rawD[lo] < rawD[i] - 50 { lo += 1 }
+                // (at most 150 points to each side: a pause puts thousands of points at one place)
+                while hi < e.count, hi <= i + 150, rawD[hi] <= rawD[i] + 50 { hi += 1 }
+                while lo < i, rawD[lo] < rawD[i] - 50 || lo < i - 150 { lo += 1 }
                 sm[i] = hi - lo >= 3 ? median(Array(e[lo..<hi])) : e[i]
             }
             var base = sm[0]

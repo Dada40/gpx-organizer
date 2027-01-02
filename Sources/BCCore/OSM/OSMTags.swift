@@ -58,7 +58,7 @@ struct WayTags {
         case .vehicle: vehicle = v
         case .sac: sac = v
         case .mtb: mtb = v
-        case .cycleway: if cycleway.isEmpty || v == "track" { cycleway = v }
+        case .cycleway: if cycleway.isEmpty || cycleway == "no" || cycleway == "none" || v == "track" { cycleway = v }        // (one side may have none)
         case .junction: junction = v
         case .maxspeed: maxspeed = v
         case .sidewalk: if sidewalk.isEmpty || sidewalk == "no" || sidewalk == "none" { sidewalk = v }
@@ -145,7 +145,9 @@ struct WayTags {
         var footS: UInt32 = 0, bikeS: UInt32 = 0, motorS: UInt32 = 0
         if access == "no" || access == "private" { footS = 2; bikeS = 2; motorS = 2 }
         if vehicle == "no" || vehicle == "private" { bikeS = 2; motorS = 2 }
-        if motorVehicle == "no" || motorVehicle == "private" { motorS = 2 }
+        // forest and field roads for the owners only
+        let closed: Set<String> = ["no", "private", "agricultural", "forestry", "agricultural;forestry", "military", "emergency", "permit"]
+        if closed.contains(motorVehicle) || closed.contains(vehicle) || closed.contains(access) { motorS = 2 }
         if motorVehicle == "yes" || motorVehicle == "designated" { motorS = 1 }
         let f = state(foot), b = state(bicycle)
         if f != 0 { footS = f == 3 ? 1 : f }

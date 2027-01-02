@@ -92,6 +92,17 @@ final class VideoExporter: ObservableObject {
 
     func cancel() { cancelRequested = true; if running { message = L("Cancelling …") } }
 
+    /// Asks before a film that is being made is given up (its window is closed, the program ends). False: go on with the film.
+    func confirmStop() -> Bool {
+        guard running, !cancelRequested else { return true }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = L("Stop making the film?")
+        a.informativeText = L("The film is not finished yet. What has been made so far is discarded.")
+        a.addButton(withTitle: L("Continue the Film")); a.addButton(withTitle: L("Stop the Film"))
+        return a.runModal() == .alertSecondButtonReturn || !running
+    }
+
     func export(file: GPXFile, tracks: [TrackInput], markers: [MarkerInput], settings s0: VideoSettings, spec spec0: TerrainTextureSpec, to url: URL) async {
         guard !running else { return }
         // "Very high" needs the aerial photograph; without it the film is made in "High"
@@ -150,8 +161,15 @@ final class VideoExporter: ObservableObject {
         var pitchSmooth = 0.0
         defer { view.shutDown() }
 
-        try? FileManager.default.removeItem(at: url)
-        guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { message = L("The file could not be written."); return }
+        // The film is written to a temporary file on the same volume and takes its place only when it is complete: a film of the same name
+        // that is there already is not lost when this one is cancelled or fails.
+        let fm = FileManager.default
+        let tempDir = try? fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+        defer { if let tempDir { try? fm.removeItem(at: tempDir) } }
+        let out = tempDir?.appendingPathComponent("film.mp4") ?? url
+        if tempDir == nil { try? fm.removeItem(at: url) }
+        if cancelRequested { message = L("Cancelled."); return }
+        guard let writer = try? AVAssetWriter(outputURL: out, fileType: .mp4) else { message = L("The file could not be written."); return }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: s.bitrate, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -165,8 +183,6 @@ final class VideoExporter: ObservableObject {
 
         let total = plan.frameCount
         let useWeather = s.quality.isHigh && (s.sunStart != .diffuse || s.cloudStart != .clear || s.cloudEnd != .clear)
-        let fov = s.fov
-        _ = fov
         var groundSmooth: Double?
         var lift = 0.0
         var needSm: Double?
@@ -174,7 +190,8 @@ final class VideoExporter: ObservableObject {
         var lastFrameTime = Date()
         var secondsPerFrame = 0.0                   // moving average of the time one picture takes (the first ones are slower: tiles load)
         var shownLeft = Double.infinity             // the remaining time as shown: steps of 30 s, rising again only by a clear margin
-        let o = path.origin, k = path.k
+        let k = path.k
+        var broken = false                          // the film could not be written to its end (disk full …)
 
         for f in 0..<total {
             if cancelRequested { break }
@@ -246,14 +263,14 @@ final class VideoExporter: ObservableObject {
             pitchSmooth += (max(-0.6, min(0.6, atan(slope))) - pitchSmooth) * (1 - exp(-dt / 0.25))
             view.exportPlaceAvatar(mx: av.mx, my: av.my, az: p.avatarAz, pitch: pitchSmooth, size: avatarSize)
             view.exportFaceMarkers()
-            _ = (o, k)
 
             guard let cg = view.exportSnapshot(size: size, time: Double(f) * dt) else { continue }
-            while !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 5_000_000) }
-            guard let pool = adaptor.pixelBufferPool else { break }
+            while !input.isReadyForMoreMediaData, writer.status == .writing, !cancelRequested { try? await Task.sleep(nanoseconds: 5_000_000) }
+            if cancelRequested { break }
+            guard writer.status == .writing, let pool = adaptor.pixelBufferPool else { broken = true; break }
             var pb: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-            guard let buf = pb else { break }
+            guard let buf = pb else { broken = true; break }
             CVPixelBufferLockBaseAddress(buf, [])
             if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buf), width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buf),
                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
@@ -265,7 +282,7 @@ final class VideoExporter: ObservableObject {
                 VideoRain.draw(in: ctx, width: w, height: h, amount: rainAmount, frame: f)
             }
             CVPixelBufferUnlockBaseAddress(buf, [])
-            adaptor.append(buf, withPresentationTime: CMTime(value: Int64(f), timescale: Int32(s.fps)))
+            guard adaptor.append(buf, withPresentationTime: CMTime(value: Int64(f), timescale: Int32(s.fps))) else { broken = true; break }
 
             progress = Double(f + 1) / Double(total)
             let now = Date()
@@ -280,17 +297,22 @@ final class VideoExporter: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_000_000)          // lets the window draw the progress
         }
 
-        if cancelRequested {
-            input.markAsFinished()
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: url)
-            message = L("Cancelled.")
+        if cancelRequested || broken {
+            let reason = writer.error?.localizedDescription ?? ""
+            if writer.status == .writing { input.markAsFinished(); writer.cancelWriting() }
+            if tempDir == nil { try? fm.removeItem(at: url) }
+            message = cancelRequested ? L("Cancelled.") : L("The file could not be written.") + " " + reason
             return
         }
         input.markAsFinished()
         await writer.finishWriting()
-        if writer.status == .completed { finished = url; message = L("The film is ready."); progress = 1 }
-        else { message = L("The file could not be written.") + " " + (writer.error?.localizedDescription ?? "") }
+        guard writer.status == .completed else { message = L("The file could not be written.") + " " + (writer.error?.localizedDescription ?? ""); return }
+        if out != url {
+            do {
+                if fm.fileExists(atPath: url.path) { _ = try fm.replaceItemAt(url, withItemAt: out) } else { try fm.moveItem(at: out, to: url) }
+            } catch { message = L("The file could not be written.") + " " + error.localizedDescription; return }
+        }
+        finished = url; message = L("The film is ready."); progress = 1
     }
 
     static func duration(_ seconds: Double) -> String {
@@ -307,6 +329,7 @@ enum VideoExportWindow {
     private static var closer: WindowCloser?
 
     static func show(model: AppModel) {
+        if VideoExporter.shared.running, let w = window { w.makeKeyAndOrderFront(nil); return }        // a film is being made: its window comes to the front
         window?.close()
         let host = NSHostingController(rootView: VideoExportView(model: model))
         let w = EscapeWindow(contentViewController: host)
@@ -317,16 +340,19 @@ enum VideoExportWindow {
         w.delegate = c
         closer = c
         window = w
+        host.view.layoutSubtreeIfNeeded()
+        w.setContentSize(host.view.fittingSize)          // the final size first: centred with the initial one it would grow beyond the top of the screen
         w.center()
         w.makeKeyAndOrderFront(nil)
     }
 
     /// A window that closes with the ESC key.
     final class EscapeWindow: NSWindow {
-        override func cancelOperation(_ sender: Any?) { close() }
+        override func cancelOperation(_ sender: Any?) { performClose(sender) }
     }
 
     final class WindowCloser: NSObject, NSWindowDelegate {
+        func windowShouldClose(_ sender: NSWindow) -> Bool { MainActor.assumeIsolated { VideoExporter.shared.confirmStop() } }
         func windowWillClose(_ notification: Notification) { MainActor.assumeIsolated { VideoExporter.shared.cancel() } }
     }
 }
@@ -334,10 +360,17 @@ enum VideoExportWindow {
 struct VideoExportView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var o = VideoOptions.shared
-    @ObservedObject private var ex = VideoExporter.shared
 
     private var file: GPXFile? { model.foreground.flatMap { $0.isWaypointFile ? nil : $0 } }
-    private var path: RoutePath? { file.flatMap { RoutePath(file: $0) } }
+    private var path: RoutePath? { file.flatMap { Self.path(of: $0) } }
+    /// The path of the last route: it is needed several times for every drawing of the window.
+    private static var lastPath: (file: GPXFile, path: RoutePath?)?
+    private static func path(of f: GPXFile) -> RoutePath? {
+        if let l = lastPath, l.file === f { return l.path }
+        let p = RoutePath(file: f)
+        lastPath = (f, p)
+        return p
+    }
 
     private let controlWidth: CGFloat = 190
 
@@ -348,7 +381,8 @@ struct VideoExportView: View {
     /// The typed value, but never below the minimum (while typing it is only used, not corrected).
     private var duration: Double {
         guard let p = path else { return 30 }
-        return max(VideoPlan.minDuration(length: p.length), Double(o.durationText.trimmingCharacters(in: .whitespaces)) ?? VideoPlan.defaultDuration(length: p.length))
+        let typed = Double(o.durationText.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")).flatMap { $0.isFinite ? $0 : nil }
+        return max(VideoPlan.minDuration(length: p.length), min(VideoPlan.maxDuration, typed ?? VideoPlan.defaultDuration(length: p.length)))
     }
     private var currentSettings: VideoSettings { var s = o.settings; s.duration = duration; return s }
     private func resetDuration() {
@@ -472,18 +506,7 @@ struct VideoExportView: View {
             }
             .frame(maxWidth: .infinity)
             Divider()
-            if ex.running {
-                ProgressView(value: ex.progress)
-                Text(ex.message).font(.caption).foregroundStyle(.secondary)
-                HStack { Spacer(); Button(L("Cancel")) { ex.cancel() } }
-            } else {
-                if !ex.message.isEmpty { Text(ex.message).font(.caption).foregroundStyle(.secondary) }
-                HStack {
-                    if let url = ex.finished { Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
-                    Spacer()
-                    Button(L("Export …")) { startExport() }.keyboardShortcut(.defaultAction).disabled(file == nil || path == nil)
-                }
-            }
+            VideoExportStatus(ready: path != nil) { startExport() }
         }
         .padding(20)
         .frame(width: 620)
@@ -501,10 +524,33 @@ struct VideoExportView: View {
         let spec = TerrainTextureSpec(tile: model.selectedTileSource, imagery: model.activeImagery, alpha: model.aerialOpacity,
                                       map: model.selectedTileSource == nil ? model.selectedMap : nil)
         // all routes of the normal view (the film's route emphasised) and the markers; no photos
-        let tracks = model.tracks.filter { !(o.track == .hidden && $0.id == f.id) }.map { t in TrackInput(file: t, color: model.styles[t.id]?.cgColor ?? t.color, selected: t.id == f.id, width: (model.styles[t.id]?.width ?? 3.2) / 3.2) }
+        let tracks = model.tracks.filter { $0.id == f.id ? o.track != .hidden : !f.isSameRide(as: $0) }.map { t in TrackInput(file: t, color: model.styles[t.id]?.cgColor ?? t.color, selected: t.id == f.id, width: (model.styles[t.id]?.width ?? 3.2) / 3.2) }
         let markers = Scene3DContainer.markerInputs(model).list
         let settings = currentSettings
         Task { await VideoExporter.shared.export(file: f, tracks: tracks, markers: markers, settings: settings, spec: spec, to: url) }
+    }
+}
+
+/// The lower part of the window: progress and buttons. (Of its own: it is drawn again for every picture of the film, the options are not.)
+private struct VideoExportStatus: View {
+    @ObservedObject private var ex = VideoExporter.shared
+    let ready: Bool
+    let start: () -> Void
+    init(ready: Bool, start: @escaping () -> Void) { self.ready = ready; self.start = start }
+
+    var body: some View {
+        if ex.running {
+            ProgressView(value: ex.progress)
+            Text(ex.message).font(.caption).foregroundStyle(.secondary)
+            HStack { Spacer(); Button(L("Cancel")) { ex.cancel() } }
+        } else {
+            if !ex.message.isEmpty { Text(ex.message).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                if let url = ex.finished { Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+                Spacer()
+                Button(L("Export …")) { start() }.keyboardShortcut(.defaultAction).disabled(!ready)
+            }
+        }
     }
 }
 

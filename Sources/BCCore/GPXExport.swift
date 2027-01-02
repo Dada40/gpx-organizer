@@ -9,7 +9,8 @@ extension GPXDocument {
     public func gpxAsRoute() -> String {
         var d = self
         d.tracks = tracks.map { t in
-            GPXTrackData(name: t.name, isRoute: true, segments: [t.segments.flatMap { $0 }])
+            var r = t; r.isRoute = true; r.segments = [t.segments.flatMap { $0 }]
+            return r
         }
         return d.xml()
     }
@@ -17,7 +18,7 @@ extension GPXDocument {
     /// GPX where routes are written as tracks.
     public func gpxAsTrack() -> String {
         var d = self
-        d.tracks = tracks.map { GPXTrackData(name: $0.name, isRoute: false, segments: $0.segments) }
+        for i in d.tracks.indices { d.tracks[i].isRoute = false }
         return d.xml()
     }
 

@@ -509,16 +509,22 @@ final class RegionManager: ObservableObject {
                 self.jobs[id] = nil
             } catch is CancellationError {
                 self.jobs[id] = nil
-                try? FileManager.default.removeItem(at: pbfFile)
+                self.removeLeftovers(id, pbfFile)
             } catch let e as URLError where e.code == .cancelled {
                 self.jobs[id] = nil
-                try? FileManager.default.removeItem(at: pbfFile)
+                self.removeLeftovers(id, pbfFile)
             } catch {
                 self.update(id, L("Failed: %@", L(error.localizedDescription)), nil, failed: true)
-                try? FileManager.default.removeItem(at: pbfFile)
+                self.removeLeftovers(id, pbfFile)
             }
             self.tasks[id] = nil; self.downloads[id] = nil
         }
+    }
+
+    /// After a cancelled or failed installation: the download and an elevation model without its road network are of no use.
+    private func removeLeftovers(_ id: String, _ source: URL) {
+        try? FileManager.default.removeItem(at: source)
+        if !isInstalled(id) { for ext in ["graph", "dem"] { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(id).\(ext)")) } }
     }
 
     func cancel(_ id: String) {

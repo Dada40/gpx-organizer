@@ -44,7 +44,7 @@ extension OSMGraph {
     /// The name of the road, the place or the peak at (lat, lon) for the map zoom `worldSize` (pixels of the whole world): the number
     /// and the name of a road ("B 14 · Hauptstraße") or the name of a place. Nil when there is nothing.
     public func nameAt(lat: Double, lon: Double, worldSize: Double) -> String? {
-        guard lat.isFinite, lon.isFinite, worldSize > 0, nameCount > 0 else { return nil }
+        guard abs(lat) <= 90, abs(lon) <= 180, worldSize > 0, nameCount > 0 else { return nil }          // (the pointer may be beyond the edge of the world map)
         let metresPerPixel = 40_075_016.686 * cos(lat * .pi / 180) / worldSize
         // what the zoom shows: far away only the big places and roads, close up everything
         let placeLimit: UInt32 = worldSize < 131_072 ? 0 : (worldSize < 524_288 ? 1 : (worldSize < 2_097_152 ? 2 : (worldSize < 4_194_304 ? 4 : 7)))
@@ -54,7 +54,8 @@ extension OSMGraph {
         let reach = 20 * metresPerPixel
         let mx = 111_320.0 * cos(lat * .pi / 180), my = 111_320.0
         let dLat = reach / my, dLon = reach / max(mx, 1)
-        let la0 = Int32((lat - dLat) * 1e7), la1 = Int32((lat + dLat) * 1e7), lo0 = Int32((lon - dLon) * 1e7), lo1 = Int32((lon + dLon) * 1e7)
+        func units(_ deg: Double) -> Int32 { Int32(max(-180, min(180, deg)) * 1e7) }
+        let la0 = units(lat - dLat), la1 = units(lat + dLat), lo0 = units(lon - dLon), lo1 = units(lon + dLon)
         for i in 0..<placeLat.count {
             let la = placeLat[i], lo = placeLon[i]
             guard la >= la0, la <= la1, lo >= lo0, lo <= lo1 else { continue }

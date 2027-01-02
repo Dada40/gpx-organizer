@@ -286,6 +286,9 @@ final class VideoPlan {
     /// The shortest accepted driving time (whole seconds): route length in km divided by 10 s, but never below 5 s.
     static func minDuration(length: Double) -> Double { max(5, (length / 1000 / 10).rounded(.up)) }
 
+    /// The longest accepted driving time (seconds).
+    static let maxDuration = 7200.0
+
     /// The suggested driving time (seconds): half the route length in km, rounded down to whole tens (but not below the minimum).
     static func defaultDuration(length: Double) -> Double { max(minDuration(length: length), (length / 1000 / 2 / 10).rounded(.down) * 10) }
 
@@ -373,7 +376,7 @@ final class VideoPlan {
         var sList: [Double] = [0]
         do {
             var pos = 0.0, tt = 0.0
-            while pos < L, sList.count < Int(1800 * fpsD) {
+            while pos < L, sList.count < Int((3 * driveT + 60) * fpsD) {
                 let rem = L - pos
                 let r = min(0.04 + 0.96 * Self.smooth(tt / rampT), 0.3 + 0.7 * Self.smooth(rem / (speed * rampT)))      // the end is not crept up on
                 pos += speed * path.speedFactor(at: pos) * r * dt; tt += dt

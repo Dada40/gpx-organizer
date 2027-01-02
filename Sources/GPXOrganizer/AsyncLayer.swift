@@ -12,42 +12,60 @@ final class AsyncLayer {
     private(set) var blank = false
     private var gen = 0
     private var busy = false
-    private var pending: (ViewState, CGFloat, String)?
+    /// What to draw. It carries its own data (map, tracks …): the render queue never reads anything that the main thread may be changing.
+    typealias Work = (ViewState, CGFloat, @escaping () -> Bool) -> CGImage?
+    private var pending: (state: ViewState, scale: CGFloat, key: String, work: Work)?
+    private var running: (state: ViewState, key: String)?            // nil as soon as its result is not wanted any more
     private let queue: DispatchQueue
     private let onDone: () -> Void
-    private let work: (ViewState, CGFloat, @escaping () -> Bool) -> CGImage?
+    /// Told to the render queue: stop, the result is not needed any more.
+    private final class Flag { private let lock = NSLock(); private var v = false
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return v }
+        func set() { lock.lock(); v = true; lock.unlock() } }
+    private var stop = Flag()
 
-    init(label: String, onDone: @escaping () -> Void, work: @escaping (ViewState, CGFloat, @escaping () -> Bool) -> CGImage?) {
+    init(label: String, onDone: @escaping () -> Void) {
         queue = DispatchQueue(label: label, qos: .userInitiated)
-        self.onDone = onDone; self.work = work
+        self.onDone = onDone
     }
 
-    func clear() { gen += 1; image = nil; imageState = nil; key = ""; pending = nil; blank = false }
+    func clear() { gen += 1; stop.set(); running = nil; image = nil; imageState = nil; key = ""; pending = nil; blank = false }
 
-    /// True if the current bitmap shows the same scale and fully covers `state`.
+    /// True if the current bitmap shows the same scale and fully covers `state`, or one that does is being made already.
     func covers(_ state: ViewState, key k: String) -> Bool {
-        guard let s = imageState, image != nil, k == key, s.worldSize == state.worldSize else { return false }
+        if image != nil, k == key, Self.covers(imageState, state) { return true }
+        if let p = pending { return p.key == k && Self.covers(p.state, state) }
+        if let r = running { return r.key == k && Self.covers(r.state, state) }
+        return false
+    }
+
+    private static func covers(_ have: ViewState?, _ state: ViewState) -> Bool {
+        guard let s = have, s.worldSize == state.worldSize else { return false }
         let hw = Double(s.width) / 2 / s.worldSize, hh = Double(s.height) / 2 / s.worldSize
         let vw = Double(state.width) / 2 / state.worldSize, vh = Double(state.height) / 2 / state.worldSize
         return abs(state.mx - s.mx) + vw <= hw && abs(state.my - s.my) + vh <= hh
     }
 
-    func request(_ state: ViewState, scale: CGFloat, key k: String) {
-        gen += 1
-        pending = (state, scale, k)
+    func request(_ state: ViewState, scale: CGFloat, key k: String, work: @escaping Work) {
+        gen += 1; stop.set(); running = nil
+        pending = (state, scale, k, work)
         if !busy { start() }
     }
 
     private func start() {
-        guard let (st, sc, k) = pending else { return }
+        guard let (st, sc, k, work) = pending else { return }
         pending = nil; busy = true
         let g = gen
+        let flag = Flag(); stop = flag
+        running = (st, k)
         queue.async { [weak self] in
-            guard let self else { return }
-            let img = self.work(st, sc, { [weak self] in self?.gen != g })
+            let img = work(st, sc, { flag.isSet })
+            let empty = img.map(AsyncLayer.isBlank) ?? false
             DispatchQueue.main.async {
+                guard let self else { return }
                 self.busy = false
-                if let img, self.gen == g { self.image = img; self.imageState = st; self.key = k; self.blank = AsyncLayer.isBlank(img); self.onDone() }
+                if self.gen == g { self.running = nil }
+                if let img, self.gen == g { self.image = img; self.imageState = st; self.key = k; self.blank = empty; self.onDone() }
                 if self.pending != nil { self.start() }
             }
         }

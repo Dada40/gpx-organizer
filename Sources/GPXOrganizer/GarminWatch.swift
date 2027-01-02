@@ -21,12 +21,15 @@ private func put32(_ v: Int) -> [UInt8] { [UInt8(v & 255), UInt8(v >> 8 & 255), 
 
 enum MTPError: LocalizedError {
     case noDevice
-    case busy
+    case busy(UsbHolder?)          // the program that has the device, if macOS tells it
+    case cancelled
     case failed(String)
     var errorDescription: String? {
         switch self {
         case .noDevice: return L("No Garmin device found. Connect it with a USB data cable (not a charging-only cable); on a bike computer wake the screen and choose the USB mode if it asks.\n\n") + GarminVolume.diagnostics()
-        case .busy: return L("Another program is using the device (for example “Android File Transfer” or Garmin Express). Quit it and try again.")
+        case .busy(let h?): return L("“%@” is using the device. Only one program at a time can do that: quit it and try again.", h.name)
+        case .busy: return L("Another program is using the device, for example Garmin Express, Garmin BaseCamp or a program for MTP devices. Quit it and try again.")
+        case .cancelled: return L("Cancelled.")
         case .failed(let m): return m
         }
     }
@@ -68,16 +71,104 @@ final class MTPClient {
         return c == Int(Int32(bitPattern: UInt32(bitPattern: kIOReturnExclusiveAccess))) || c == Int(UInt32(bitPattern: kIOReturnExclusiveAccess))
     }
 
-    /// Is a Garmin device (that is not a drive) connected?
-    static func devicePresent() -> Bool {
+    /// What the Garmin device on the USB port is at the moment.
+    enum Attached { case none, starting, transfer }
+
+    /// A watch first reports itself in Garmin's own mode (product 0003, a vendor-specific device that does not speak MTP). Only when no program
+    /// of Garmin has talked to it for about 43 seconds after it was plugged in, it disconnects by itself and comes back as an MTP device
+    /// (another product number). Until then nothing can be read, whatever is sent to it.
+    static func attached() -> Attached {
         let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
         m["IOPropertyMatch"] = ["idVendor": 0x091E]
         var it: io_iterator_t = 0
-        IOServiceGetMatchingServices(kIOMainPortDefault, m as CFDictionary, &it)
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, m as CFDictionary, &it) == KERN_SUCCESS else { return .none }
+        defer { IOObjectRelease(it) }
+        var found = Attached.none
+        while case let svc = IOIteratorNext(it), svc != 0 {
+            defer { IOObjectRelease(svc) }
+            func number(_ key: String) -> Int? { IORegistryEntryCreateCFProperty(svc, key as CFString, nil, 0)?.takeRetainedValue() as? Int }
+            if number("idProduct") == garminModeProduct, number("bDeviceClass") == 0xFF { if found == .none { found = .starting } } else { found = .transfer }
+        }
+        return found
+    }
+    static let garminModeProduct = 0x0003
+
+    /// A Garmin device that is (or becomes) a drive: bike computers (Edge). It has a mass storage interface.
+    static func isDrive() -> Bool {
+        let m = IOServiceMatching("IOUSBHostInterface") as NSMutableDictionary
+        m["IOPropertyMatch"] = ["idVendor": 0x091E, "bInterfaceClass": 8]
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, m as CFDictionary, &it) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(it) }
         let svc = IOIteratorNext(it)
-        IOObjectRelease(it)
         if svc != 0 { IOObjectRelease(svc) }
         return svc != 0
+    }
+
+    /// Is a Garmin device connected by USB?
+    static func devicePresent() -> Bool { attached() != .none }
+
+    /// A watch (no drive) is connected: then no drive has to be searched. That could take long (a network drive that does not answer) or wait
+    /// for the question of macOS whether the program may read the drives, and meanwhile another program would take the watch.
+    static func watchPresent() -> Bool { devicePresent() && !isDrive() }
+
+    /// A note that somebody waits for the watch no longer (the window was closed).
+    final class Cancel: @unchecked Sendable {
+        private let lock = NSLock(); private var v = false
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return v }
+        func set() { lock.lock(); v = true; lock.unlock() }
+    }
+
+    /// Connects to the watch. Waits while it is still in Garmin's own mode, and takes it at once when it has changed to file transfer: programs
+    /// for MTP devices often start by themselves at that moment as well and keep it for themselves a little later.
+    /// `waiting` is called (on the calling thread) with the seconds waited so far, and with the program that has the watch for a longer time
+    /// meanwhile (as long as software of Garmin talks to it, it may stay in its own mode).
+    static func connect(cancel: Cancel, waiting: (Int, UsbHolder?) -> Void) throws -> MTPClient {
+        let start = Date()
+        var away: Date?                        // the device is gone for a moment while it changes its mode
+        var told = -1, busySince: Date?, failures = 0
+        var holder: UsbHolder?, held = 0                // in the mode of Garmin: who has the watch, and for how many seconds in a row
+        while true {
+            if cancel.isSet { throw MTPError.cancelled }
+            let sec = Int(Date().timeIntervalSince(start))
+            switch attached() {
+            case .none:
+                if told < 0 { throw MTPError.noDevice }
+                if away == nil { away = Date() }
+                if Date().timeIntervalSince(away!) > 8 { throw MTPError.noDevice }
+            case .starting:
+                away = nil
+                if sec != told {
+                    told = sec
+                    let h = UsbHolder.current()          // (some programs only look at it for an instant)
+                    if h != nil, h == holder { held += 1 } else { holder = h; held = 0 }
+                    waiting(sec, held >= 2 ? holder : nil)
+                }
+                if sec > 120 {
+                    if held >= 2 { throw MTPError.busy(holder) }
+                    throw MTPError.failed(L("The watch has not changed to file transfer. Quit other programs that may be using it (for example Garmin Express or Garmin BaseCamp), unplug it, wait a few seconds and plug it in again."))
+                }
+            case .transfer:
+                away = nil
+                let attempt = Date()
+                do {
+                    // a service of the system gives a device back when it is asked to; an application is not disturbed
+                    let c = try MTPClient(seize: busySince != nil && UsbHolder.current()?.isApp == false)
+                    do { try c.openSession(); return c } catch { c.close(); throw error }
+                } catch MTPError.busy(let h) {
+                    // another program looks at the device just now: it may let go of it in a moment
+                    if busySince == nil { busySince = Date() }
+                    if Date().timeIntervalSince(busySince!) > 3 { throw MTPError.busy(h ?? UsbHolder.current()) }
+                    usleep(300_000)
+                } catch {
+                    // just after the change of the mode the first attempt may come too early
+                    failures += 1
+                    if failures > 3 || Date().timeIntervalSince(attempt) > 5 { throw error }
+                    usleep(500_000)
+                }
+            }
+            usleep(50_000)
+        }
     }
 
 #if APPSTORE
@@ -96,7 +187,7 @@ final class MTPClient {
         var score: Int32 = 0
         let kr = IOCreatePlugInInterfaceForService(svc, type, plugInID, &plug, &score)
         guard kr == KERN_SUCCESS, let plug, let vt = plug.pointee else {
-            if kr == kIOReturnExclusiveAccess { throw MTPError.busy }
+            if kr == kIOReturnExclusiveAccess { throw MTPError.busy(UsbHolder.current()) }
             throw MTPError.failed(L("The watch could not be opened: %@", "IOCreatePlugInInterfaceForService \(String(kr, radix: 16))"))
         }
         var raw: LPVOID?
@@ -106,7 +197,7 @@ final class MTPClient {
         return raw
     }
 
-    init() throws {
+    init(seize: Bool = false) throws {
         let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
         m["IOPropertyMatch"] = ["idVendor": 0x091E]                 // Garmin
         var it: io_iterator_t = 0
@@ -121,7 +212,7 @@ final class MTPClient {
         if kr != KERN_SUCCESS { kr = d.pointee!.pointee.USBDeviceOpen(d) }
         guard kr == KERN_SUCCESS else {
             close()
-            if kr == kIOReturnExclusiveAccess { throw MTPError.busy }
+            if kr == kIOReturnExclusiveAccess { throw MTPError.busy(UsbHolder.current()) }
             throw MTPError.failed(L("The watch could not be opened: %@", "USBDeviceOpen \(String(UInt32(bitPattern: kr), radix: 16))"))
         }
         kr = d.pointee!.pointee.SetConfiguration(d, 1)
@@ -171,7 +262,7 @@ final class MTPClient {
     }
 
     private func write(_ bytes: [UInt8]) throws {
-        guard let intf, pipeOut != 0 else { throw MTPError.failed("not connected") }
+        guard let intf, pipeOut != 0 else { throw MTPError.failed(L("The watch is not connected.")) }
         var data = bytes
         func send() -> IOReturn { data.withUnsafeMutableBytes { intf.pointee!.pointee.WritePipeTO(intf, pipeOut, $0.baseAddress, UInt32(bytes.count), 15_000, 15_000) } }
         var kr = send()
@@ -185,7 +276,7 @@ final class MTPClient {
     }
 
     private func read(_ size: Int) throws -> Data {
-        guard let intf, pipeIn != 0 else { throw MTPError.failed("not connected") }
+        guard let intf, pipeIn != 0 else { throw MTPError.failed(L("The watch is not connected.")) }
         var buf = [UInt8](repeating: 0, count: size)
         var n = UInt32(size)
         let kr = buf.withUnsafeMutableBytes { intf.pointee!.pointee.ReadPipeTO(intf, pipeIn, $0.baseAddress, &n, 20_000, 20_000) }
@@ -197,7 +288,7 @@ final class MTPClient {
     }
 
 #else
-    init() throws {
+    init(seize: Bool = false) throws {
         let m = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
         m["IOPropertyMatch"] = ["idVendor": 0x091E]                 // Garmin
         var it: io_iterator_t = 0
@@ -206,12 +297,12 @@ final class MTPClient {
         IOObjectRelease(it)
         guard svc != 0 else { throw MTPError.noDevice }
         do {
-            let d = try IOUSBHostDevice(__ioService: svc, options: [], queue: nil, interestHandler: nil)
+            let d = try IOUSBHostDevice(__ioService: svc, options: seize ? [.deviceSeize] : [], queue: nil, interestHandler: nil)
             dev = d
             try d.__configure(withValue: 1, matchInterfaces: true)
         } catch {
             dev?.destroy(); dev = nil
-            if Self.isExclusiveAccess(error) { throw MTPError.busy }
+            if Self.isExclusiveAccess(error) { throw MTPError.busy(UsbHolder.current()) }
             throw MTPError.failed(L("The watch could not be opened: %@", "\(error.localizedDescription)"))
         }
         // the interface appears a moment after the configuration
@@ -226,15 +317,15 @@ final class MTPClient {
             if isvc != 0 { break }
             usleep(150_000)
         }
-        guard isvc != 0 else { throw MTPError.failed(L("The watch does not offer a file transfer interface.")) }
+        guard isvc != 0 else { dev?.destroy(); dev = nil; throw MTPError.failed(L("The watch does not offer a file transfer interface.")) }
         do {
-            let i = try IOUSBHostInterface(__ioService: isvc, options: [], queue: nil, interestHandler: nil)
+            let i = try IOUSBHostInterface(__ioService: isvc, options: seize ? [.deviceSeize] : [], queue: nil, interestHandler: nil)
             intf = i
             bin = try i.copyPipe(withAddress: 0x81)
             bout = try i.copyPipe(withAddress: 0x03)
         } catch {
             intf?.destroy(); dev?.destroy(); intf = nil; dev = nil
-            if Self.isExclusiveAccess(error) { throw MTPError.busy }
+            if Self.isExclusiveAccess(error) { throw MTPError.busy(UsbHolder.current()) }
             throw MTPError.failed(L("The transfer interface of the watch could not be opened: %@", "\(error.localizedDescription)"))
         }
     }
@@ -246,7 +337,7 @@ final class MTPClient {
     }
 
     private func write(_ bytes: [UInt8]) throws {
-        guard let bout else { throw MTPError.failed("not connected") }
+        guard let bout else { throw MTPError.failed(L("The watch is not connected.")) }
         let d = NSMutableData(bytes: bytes, length: bytes.count)
         var n = 0
         do { try bout.__sendIORequest(with: d, bytesTransferred: &n, completionTimeout: 15) }
@@ -262,7 +353,7 @@ final class MTPClient {
     }
 
     private func read(_ size: Int) throws -> Data {
-        guard let bin else { throw MTPError.failed("not connected") }
+        guard let bin else { throw MTPError.failed(L("The watch is not connected.")) }
         let d = NSMutableData(length: size)!
         var n = 0
         try bin.__sendIORequest(with: d, bytesTransferred: &n, completionTimeout: 20)
@@ -433,6 +524,15 @@ final class MTPClient {
     }
 }
 
+/// The result of the search for a drive, made in the background.
+private final class DriveSearch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false, value: (volume: GarminVolume, files: [WatchFile])?
+    func finish(_ v: (volume: GarminVolume, files: [WatchFile])?) { lock.lock(); value = v; done = true; lock.unlock() }
+    var isDone: Bool { lock.lock(); defer { lock.unlock() }; return done }
+    var result: (volume: GarminVolume, files: [WatchFile])? { lock.lock(); defer { lock.unlock() }; return value }
+}
+
 // MARK: Session (all USB work runs on one background queue)
 
 @MainActor
@@ -441,9 +541,14 @@ final class WatchSession: ObservableObject {
     @Published var phase: Phase = .idle
     @Published var files: [WatchFile] = []
     @Published var volume: GarminVolume?            // device that shows up as a drive (Edge …)
+    @Published var holder: UsbHolder?               // the program that has the watch
+    private(set) var started = Date()
+    private(set) var missing = false                // no device was found: it connects by itself as soon as one is plugged in
     private let queue = MTPClient.usbQueue
-    private var client: MTPClient?
+    private var client: MTPClient?                 // (only on the USB queue)
     private var storage = 0
+    private var cancel = MTPClient.Cancel()
+    private(set) var closed = false                 // the window is gone: nothing is connected any more
 
     private func run<T>(_ work: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
@@ -460,21 +565,42 @@ final class WatchSession: ObservableObject {
     }
 
     func connect() async {
-        phase = .working(L("Looking for the device …"))
+        kept = [:]; keptSize = 0                     // (the numbers of the files may be others now)
+        phase = .working(L("Looking for the device …")); missing = false; holder = nil; started = Date()
         // a device that shows up as a drive (Edge bike computers): read the files straight from it
-        if let v = GarminVolume.find().first(where: { $0.activityFolder != nil }) {
-            volume = v
-            files = v.activities()
+        // (off the main thread: a drive can be slow, and a network drive that is gone may not answer for a long time)
+        #if APPSTORE
+        if !MTPClient.watchPresent() { GarminVolume.ensureAccess() }
+        #endif
+        // (a watch that is plugged in meanwhile ends the waiting: macOS may be asking whether the program may read the drives)
+        let found = DriveSearch()
+        DispatchQueue.global(qos: .userInitiated).async {
+            found.finish(MTPClient.watchPresent() ? nil : GarminVolume.find().first(where: { $0.activityFolder != nil }).map { ($0, $0.activities()) })
+        }
+        while !found.isDone, !MTPClient.watchPresent() { try? await Task.sleep(nanoseconds: 50_000_000); if closed || Task.isCancelled { return } }
+        if closed { return }
+        if let drive = found.result {
+            volume = drive.volume
+            files = drive.files
             phase = .ready
             return
         }
         volume = nil
+        cancel.set()                                // (an earlier attempt that still waits)
+        let mine = MTPClient.Cancel()
+        cancel = mine
         do {
             let (list, sid): ([WatchFile], Int) = try await run { [self] in
                 client?.close(); client = nil
-                let c = try MTPClient()
+                let c = try MTPClient.connect(cancel: mine) { sec, other in
+                    DispatchQueue.main.async {
+                        guard !mine.isSet else { return }
+                        if self.holder != other { self.holder = other }
+                        self.phase = .working(L("The watch is changing to file transfer. This takes about 45 seconds after plugging it in … (%@ s)", "\(sec)"))
+                    }
+                }
                 client = c
-                try c.openSession()
+                DispatchQueue.main.async { if !mine.isSet { self.phase = .working(L("Reading the list of activities …")) } }
                 guard let (sid, act) = try c.findActivityFolder() else { throw MTPError.failed(L("The folder GARMIN/Activity (or Activities) was not found on the device.\n\n") + c.describeRoot()) }
                 let entries = try c.children(storage: sid, parent: act)
                 let files = entries.filter { !$0.isFolder && $0.name.lowercased().hasSuffix(".fit") }
@@ -483,24 +609,38 @@ final class WatchSession: ObservableObject {
                 return (files, sid)
             }
             storage = sid
+            holder = nil
             files = list
             phase = .ready
-        } catch MTPError.busy {
+        } catch MTPError.cancelled {
+        } catch MTPError.busy(let h) {
+            guard !mine.isSet else { return }
+            holder = h
             phase = .busy
         } catch {
+            guard !mine.isSet else { return }
+            if case MTPError.noDevice = error { missing = true }
             phase = .failed(error.localizedDescription)
         }
     }
 
-    func fetch(_ f: WatchFile) async throws -> Data {
-        if let u = f.url { return try Data(contentsOf: u) }
-        return try await run { [self] in
+    private var kept: [Int: Data] = [:], keptSize = 0               // files that were read for their length: not fetched again when they are downloaded
+
+    func fetch(_ f: WatchFile, keep: Bool = false) async throws -> Data {
+        if let u = f.url { return try await Task.detached { try Data(contentsOf: u) }.value }
+        if let d = kept[f.id] { if !keep { kept[f.id] = nil; keptSize -= d.count }; return d }
+        let d = try await run { [self] in
             guard let c = client else { throw MTPError.failed(L("The watch is not connected.")) }
             return try c.download(f.id)
         }
+        if keep, keptSize + d.count < 100_000_000 { kept[f.id] = d; keptSize += d.count }
+        return d
     }
 
     func close() {
+        closed = true
+        kept = [:]
+        cancel.set()
         queue.async { [self] in client?.close(); client = nil }          // on the USB queue: after a connection still being made
     }
 }
@@ -514,12 +654,16 @@ struct GarminImportSheet: View {
     @StateObject private var state = ImportState()
 
     final class ImportState: ObservableObject {
-        @Published var onDisk: Set<String> = []
+        @Published var onDisk: [Int: RecordingMatch.Match] = [:]         // by the number of the file on the watch
+        @Published var compared = false                                  // the files on disk were looked through
+        @Published var lengths: [Int: Double] = [:]                      // metres, 0: the device did not measure any
+        @Published var measuring = false                                 // the lengths are still being read
         @Published var chosen: Set<Int> = []
         @Published var year = 0
         @Published var onlyMissing = false
         @Published var status = ""
         @Published var busy = false
+        @Published var other: UsbHolder?         // a program that was started in the meantime and reaches for the watch as well
     }
 
     private var target: URL { model.rootURL.appendingPathComponent("Garmin", isDirectory: true) }
@@ -527,7 +671,7 @@ struct GarminImportSheet: View {
     private var years: [Int] { Array(Set(session.files.compactMap(yearOf))).sorted(by: >) }
     private var inYear: [WatchFile] { state.year == 0 ? session.files : session.files.filter { yearOf($0) == state.year } }
     private var chosenShown: [WatchFile] { shown.filter { state.chosen.contains($0.id) } }
-    private var shown: [WatchFile] { state.onlyMissing ? inYear.filter { !state.onDisk.contains($0.name.lowercased()) } : inYear }
+    private var shown: [WatchFile] { state.onlyMissing ? inYear.filter { state.onDisk[$0.id] == nil } : inYear }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -536,30 +680,47 @@ struct GarminImportSheet: View {
             case .idle, .working:
                 HStack { ProgressView().controlSize(.small); Text(workingText) }
                 Text("The device is only read; nothing on it is changed or deleted.").font(.caption).foregroundStyle(.secondary)
+                if let h = session.holder {
+                    Text(L("“%@” is using the watch at the moment. As long as it does, the watch may not change to file transfer.", h.name)).font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if h.isApp { Button(L("Quit “%@”", h.name)) { h.quit() } }
+                }
             case .busy:
-                Text("Another program is using the watch.").font(.headline)
-                Text("Programs such as “Android File Transfer” or Garmin Express keep the watch for themselves. Quit them and try again.").foregroundStyle(.secondary)
-                if let app = otherApp { Button(L("Quit “%@” and Try Again", "\(app.localizedName ?? "that program")")) { app.terminate(); retry(after: 1.5) } }
+                Text(session.holder.map { L("“%@” is using the watch.", $0.name) } ?? L("Another program is using the watch.")).font(.headline)
+                Text(session.holder?.isApp == false ? L("Only one program at a time can use the watch. This one runs in the background: if it does not let go of the watch, unplug it and plug it in again.")
+                     : L("Only one program at a time can use the watch. Quit the other one: the connection is then made by itself.")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let h = session.holder, h.isApp { Button(L("Quit “%@”", h.name)) { h.quit() } }
                 Button("Try Again") { retry(after: 0) }
             case .failed(let msg):
                 Text(msg).foregroundStyle(.red)
                 Button("Try Again") { retry(after: 0) }
             case .ready:
-                list
+                if state.compared { list }
+                else { HStack { ProgressView().controlSize(.small); Text(L("Comparing with the files in your folders …")) }; Spacer() }
             }
             if session.phase != .ready { HStack { Spacer(); Button("Close") { close() }.keyboardShortcut(.cancelAction) } }
         }
         .padding(18)
         .frame(width: 640, height: session.phase == .ready ? 560 : 240)
         .task { await start() }
+        .task {                                       // (ends with the window)
+            while !Task.isCancelled {
+                let o = session.phase == .ready && session.volume == nil ? UsbHolder.waiting(since: session.started.addingTimeInterval(-5)) : nil
+                if o != state.other { state.other = o }
+                // the other program has let go of the watch (it was quit)
+                if session.phase == .busy, session.holder != nil, MTPClient.attached() != .none, UsbHolder.current() == nil { Task { await start() } }
+                // no device was found: as soon as one is plugged in the connection is made, without a click
+                if case .failed = session.phase, session.missing {
+                    let there = await Task.detached { MTPClient.watchPresent() || (MTPClient.isDrive() && !GarminVolume.find().isEmpty) }.value
+                    if there, !Task.isCancelled, case .failed = session.phase { Task { await start() } }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
         .onDisappear { session.close() }              // the dialog was closed or changed to "send": the watch is released
     }
 
     private var workingText: String { if case .working(let t) = session.phase { return t }; return L("Looking for the device …") }
-
-    private var otherApp: NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first { ($0.localizedName ?? "").localizedCaseInsensitiveContains("Android File Transfer") }
-    }
 
     private func close() { session.close(); dismiss() }
 
@@ -576,31 +737,40 @@ struct GarminImportSheet: View {
             Spacer()
             Toggle("Only missing", isOn: $state.onlyMissing).toggleStyle(.checkbox)
         }
-        Text(L("%@ activities on the device, %@ not yet in your folders", "\(inYear.count)", "\(inYear.filter { !state.onDisk.contains($0.name.lowercased()) }.count)"))
+        Text(L("%@ activities on the device, %@ not yet in your folders", "\(inYear.count)", "\(inYear.filter { state.onDisk[$0.id] == nil }.count)"))
             .font(.callout).foregroundStyle(.secondary)
         List {
             ForEach(shown) { f in
-                let here = state.onDisk.contains(f.name.lowercased())
+                let found = state.onDisk[f.id]?.found, here = found != nil
                 HStack(spacing: 8) {
                     Toggle("", isOn: Binding(get: { state.chosen.contains(f.id) }, set: { if $0 { state.chosen.insert(f.id) } else { state.chosen.remove(f.id) } }))
                         .labelsHidden().toggleStyle(.checkbox)
-                    Text(f.start.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? f.name)
+                    Text(f.start.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? f.name).lineLimit(1).frame(width: 144, alignment: .leading)
                     Text(f.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(f.size), countStyle: .file)).font(.caption).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
-                    Text(here ? L("on disk") : "missing").font(.caption.bold()).foregroundStyle(here ? Color.secondary : Color.orange).frame(width: 52, alignment: .trailing)
+                    Text(state.lengths[f.id].map { $0 > 0 ? String(format: "%.1f km", $0 / 1000) : "–" } ?? (state.measuring ? "…" : "")).monospacedDigit().frame(width: 68, alignment: .trailing)
+                        .help(state.lengths[f.id] == 0 ? L("No distance was recorded") : "")
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(f.size), countStyle: .file)).font(.caption).foregroundStyle(.secondary).frame(width: 58, alignment: .trailing)
+                    Text(found == .gpx ? L("as GPX") : here ? L("on disk") : L("missing")).font(.caption.bold()).foregroundStyle(here ? Color.secondary : Color.orange).lineLimit(1).frame(width: 82, alignment: .trailing)
+                        .help(found == .gpx ? L("This ride is in your folders as a GPX file, but not as the original file of the watch. To get that as well, tick it.") : "")
                 }
                 .listRowBackground(here ? nil : Color.orange.opacity(0.12))
             }
         }
         .border(Color.secondary.opacity(0.3))
         HStack {
-            Button(state.year == 0 ? L("Select Missing") : L("Select Missing from ") + String(state.year)) { state.chosen = Set(inYear.filter { !state.onDisk.contains($0.name.lowercased()) }.map(\.id)) }
+            Button(state.year == 0 ? L("Select Missing") : L("Select Missing from ") + String(state.year)) { state.chosen = Set(inYear.filter { state.onDisk[$0.id] == nil }.map(\.id)) }
             Button("Select None") { state.chosen = [] }
             Spacer()
             Text(L("Into: %@/Garmin", "\(model.rootURL.lastPathComponent)")).font(.caption).foregroundStyle(.secondary)
         }
         if !state.status.isEmpty { Text(state.status).font(.caption).foregroundStyle(.secondary) }
+        if let o = state.other {
+            HStack {
+                Text(L("“%@” is open as well. It is not needed here and cannot use the watch at the moment.", o.name)).font(.caption).foregroundStyle(.secondary)
+                Button(L("Quit “%@”", o.name)) { o.quit() }.controlSize(.small)
+            }
+        }
         HStack {
             Spacer()
             Button("Close") { close() }.keyboardShortcut(.cancelAction)
@@ -611,18 +781,52 @@ struct GarminImportSheet: View {
 
     private func start() async {
         let root = model.rootURL
-        async let names = Task.detached(priority: .userInitiated) { Self.localFITNames(root) }.value
+        state.compared = false
+        async let disk = Task.detached(priority: .userInitiated) { RecordingMatch.scan(root) }.value
         await session.connect()
-        state.onDisk = await names
-        state.chosen = Set(session.files.filter { !state.onDisk.contains($0.name.lowercased()) }.map(\.id))
+        let local = await disk
+        let files = session.files
+        state.onDisk = await Task.detached(priority: .userInitiated) {
+            // the begin of a recording: from the file itself when it lies on a drive, otherwise from its name
+            RecordingMatch.match(files.map { f in .init(id: f.id, name: f.name, size: f.size, start: f.url.flatMap(RecordingMatch.fitCreated) ?? WatchSession.startDate(f.name)?.timeIntervalSince1970) }, with: local)
+        }.value
+        state.compared = true
+        state.chosen = Set(session.files.filter { state.onDisk[$0.id] == nil }.map(\.id))
+        if session.phase == .ready { await readLengths() }
     }
 
-    /// File names of all FIT files below the root folder (lower case).
-    private static func localFITNames(_ root: URL) -> Set<String> {
-        var out = Set<String>()
-        guard let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
-        for case let u as URL in en where u.pathExtension.lowercased() == "fit" { out.insert(u.lastPathComponent.lowercased()) }
-        return out
+    /// The length is written in the recordings themselves. Those that are on disk are read there, the others one after the other from the device,
+    /// the ones that the list shows first. (A download goes first; what was read for the length need not be fetched again then.)
+    private func readLengths() async {
+        let begun = session.started
+        state.lengths = [:]; state.measuring = true
+        defer { if session.started == begun { state.measuring = false } }
+        func current() -> Bool { session.started == begun && session.phase == .ready && !session.closed && !Task.isCancelled }
+        let local = session.files.compactMap { f in state.onDisk[f.id]?.url.map { (f.id, $0) } }
+        let known = await Task.detached(priority: .userInitiated) { () -> [Int: Double] in
+            var out = [Double?](repeating: nil, count: local.count)
+            out.withUnsafeMutableBufferPointer { p in
+                nonisolated(unsafe) let p = p
+                DispatchQueue.concurrentPerform(iterations: local.count) { i in p[i] = RecordingMatch.length(of: local[i].1) ?? 0 }          // (every place is written once)
+            }
+            return Dictionary(zip(local.map(\.0), out.map { $0 ?? 0 }), uniquingKeysWith: { a, _ in a })
+        }.value
+        guard current() else { return }
+        state.lengths = known
+        var tried = Set<Int>(), failures = 0
+        while current(), failures < 3 {
+            if state.busy { try? await Task.sleep(nanoseconds: 300_000_000); continue }
+            func open(_ f: WatchFile) -> Bool { state.lengths[f.id] == nil && !tried.contains(f.id) }
+            guard let f = shown.first(where: open) ?? session.files.first(where: open) else { return }
+            tried.insert(f.id)
+            do {
+                let data = try await session.fetch(f, keep: true)
+                let m = await Task.detached { RecordingMatch.length(fit: data) ?? 0 }.value
+                guard current() else { return }
+                state.lengths[f.id] = m
+                failures = 0
+            } catch { failures += 1 }
+        }
     }
 
     private func download() async {
@@ -644,7 +848,7 @@ struct GarminImportSheet: View {
                 while FileManager.default.fileExists(atPath: url.path) { url = target.appendingPathComponent((safe as NSString).deletingPathExtension + " \(n).fit"); n += 1 }
                 try data.write(to: url, options: .atomic)
                 if let d = f.start { try? FileManager.default.setAttributes([.modificationDate: d, .creationDate: d], ofItemAtPath: url.path) }
-                state.onDisk.insert(f.name.lowercased()); state.chosen.remove(f.id)
+                state.onDisk[f.id] = .init(found: .file, url: url); state.chosen.remove(f.id)
                 done += 1
             } catch { failed += 1; if failed >= 3 && done == 0 { break } }
         }

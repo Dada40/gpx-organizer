@@ -380,6 +380,7 @@ struct AddMapSheet: View {
     private func search() {
         a.searching = true; a.found = []; a.notes = []; a.status = L("Starting …"); a.filter = ""
         let addr = a.address
+        a.task?.cancel()
         a.task = Task {
             let r = await MapDiscovery.discover(addr, progress: { msg in DispatchQueue.main.async { a.status = msg } })
             await MainActor.run {
@@ -395,7 +396,10 @@ struct AddMapSheet: View {
 
     private func addSelected() {
         let sug = MapCatalog.entries + MapCatalog.imageryEntries
-        for t in a.chosen where !store.contains(template: t) {
+        // in the order in which they were listed
+        var seen = Set<String>()
+        let order = (a.found.map(\.template) + sug.map(\.template)).filter { a.chosen.contains($0) && seen.insert($0).inserted }
+        for t in order where !store.contains(template: t) {
             if let c = a.found.first(where: { $0.template == t }) {
                 store.add(TileSource(id: store.newID(for: t), name: c.name, template: t, subdomains: c.subdomains, maxZoom: c.maxZoom,
                                      attribution: c.attribution.isEmpty ? "© " + (URL(string: t.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: ""))?.host ?? L("map server")) : c.attribution))

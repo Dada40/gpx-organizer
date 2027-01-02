@@ -22,6 +22,7 @@ on the map, and lets you sort, move, merge, rename and tidy the files.
 - While the app is in the background, the shown folder is watched: files that other programs add, remove or rename appear in the list when they happen.
 - Search in the folder shown (and its subfolders when they are shown): file names, folder names, track type, track names and waypoint names/symbols.
 - Reads GPX, Garmin **FIT** activity files (with heart rate, cadence and power, straight from a Garmin watch or Garmin Connect's *Export Original*), and also TRC, IKT, PTM/AXE, OVL and TRAIL track files. Tracks are drawn in a color by their kind unless a color was set for them: blue (bike ride), green (hike), purple (jogging), red (car or motorcycle) or gray (anything else, planned tracks); the colors and the speed limits are set in Settings → General → Track icons and colors by speed. Colors are chosen the same way everywhere (context menus *Icon Color* / *Track Color* and Settings): the named palette, each name followed by a stroke of its color, and *Other Color …* with the system color panel last. A FIT file is never changed; if you edit it, the result is saved as a new GPX file. Export as GPX, KML or CSV.
+- Routes of Garmin BaseCamp are shown with the way BaseCamp calculated (it is kept inside the file between the route points), not with straight lines. They open in the point editor and are saved as a track. Routes that consist of route points only open in the route planning.
 
 **Map**
 - Many tracks drawn on top of each other, the selected one highlighted; color and line width can be set per file.
@@ -55,6 +56,12 @@ on the map, and lets you sort, move, merge, rename and tidy the files.
   national aerial images (Switzerland, France, Austria, Netherlands, Bavaria, Spain, USA, Japan). The images also appear in the printed map.
 - *Replace Elevation Data …* (right-click a track in the list or on the map; several files at once): the heights of the track points are replaced by terrain-model
   values (open-meteo.com) and ascent and descent are calculated again; the original of each file goes to the Trash first.
+- *Thin Out Track …* (right-click a track in the list or on the map; several files at once): removes superfluous track points on straight stretches. Every remaining
+  point is an original one, so corners and turn-offs are kept exactly; no removed point is farther from the new track than the chosen deviation (1, 2, 3, 5 or 10 m) or
+  10 m in height. The number of points and the length before and after are shown first; the original of each file goes to the Trash.
+  The switch *Smooth movement (for films)* first runs the whole track through a low-pass filter along the way (a bell curve over 100 m to 5 km, at most a tenth of the track; no delay, start and
+  finish stay), so that the figure in a 3D video does not turn hectically. New points are added where a soft curve needs them; times and heights are kept. As the line leaves the road, the result is
+  saved as a new file ("… smoothed.gpx") unless you switch that off. A film leaves out other files of the same ride, so the original may stay in the same folder.
 - Markers (= GPX waypoints): right-click the map → *New Marker*, or ⌘-click. Each marker has a heading, a description (shown as a tooltip),
   an icon, a color and a size; its position is moved by dragging it. The sheet asks every time whether the marker is saved as a new GPX file
   or added to a GPX file (default: added to the file selected in the list, otherwise a new file). Double-click a marker or right-click →
@@ -105,15 +112,15 @@ on the map, and lets you sort, move, merge, rename and tidy the files.
 
 **Garmin devices (USB)** – watches and Edge bike computers, in both directions
 - *File → Connect to Garmin …* (or the cable icon left of the map choice in the toolbar) (tab *Import from Device*) reads the activity files (FIT) directly from a device connected by USB, without Garmin Connect. Bike computers (Edge) appear as a drive named GARMIN and are read from
-  `Garmin/Activities`. Newer watches do not appear as a drive (they use MTP); the app speaks MTP itself. The list shows all activities on the device with date, time and size and marks those whose file name is not yet
-  found in your folders; the marked ones are downloaded into the folder "Garmin" in the root folder (year selectable). The device is only read. Use a USB data cable; if another program holds the device
-  (e.g. Android File Transfer or Garmin Express), the dialog says so and offers to quit it. The connection to a watch sometimes takes a little time and several attempts (*Look Again*). Quit all other programs that may reach for the device, and that may even start by themselves when it is plugged in, before you connect: for example Android File Transfer or Garmin Express. The FIT files contain heart rate, cadence and power.
+  `Garmin/Activities`. Newer watches do not appear as a drive (they use MTP); the app speaks MTP itself. The list shows all activities on the device with date, time, length and size and marks those that are not yet
+  in your folders (they are recognised by their contents, also after a file was renamed or moved; *as GPX* means that only a GPX file of the ride is there); the marked ones are downloaded into the folder "Garmin" in the root folder (year selectable). The device is only read. Use a USB data cable.
+  After you plug it in, a watch needs about 45 seconds until it changes to file transfer by itself; the dialog shows this, waits and connects on its own. Only one program at a time can use a watch. If another one has it (for example Garmin Express, Garmin BaseCamp or a program for MTP devices), the dialog names it and offers to quit it; the connection is then made by itself. Programs that start by themselves when a watch is plugged in do not get in the way when the dialog is already open. The FIT files contain heart rate, cadence and power.
 - The tab *Send to Device* (also from the file list's context menu) puts the marked tracks and routes on the device to ride them later. Any supported format is converted to GPX – as a track (the device
   shows it as a course to follow) or as a route (for the device's own turn instructions) – and copied to `Garmin/NewFiles`; the device takes the new courses over when it is unplugged. For a drive the
   dialog can eject the device afterwards. Nothing on the device is changed or deleted, and your own files stay as they are. On an Edge, choose the "Garmin" (mass storage) mode if the device asks.
 
 **Statistics**
-- *Statistics → Track Statistics …* (⌥⌘S): number of tracks, distance, ascent and moving time per folder (with or without sub-folders), per year or per month over all folders,
+- *Statistics → Track Statistics …* (⌥⌘S): number of tracks, distance, ascent and moving time per folder (with or without sub-folders), per year or per month, for the folder that is marked in the folder tree (another one with the folder button at the top),
   optionally only recorded tracks (with time stamps) and for one year, with a bar chart.
 - *Statistics → Find Duplicate Tracks …*: groups of tracks whose first 100 track points are the same and that end at the same place with about the same length (GPX and FIT files are only compared with each other when the switch at the top allows it). The suggested one to keep is marked; click a track name to show it
   in the main window, or move copies to the Trash (always after a confirmation; they can be put back from the Trash).

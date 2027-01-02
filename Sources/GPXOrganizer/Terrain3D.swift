@@ -310,8 +310,10 @@ enum TerrainTexture {
                     let px = (Double(tx) / nd - x0m) * ppu, py = (Double(ty) / nd - y0m) * ppu
                     let rect = CGRect(x: px - 0.3, y: Double(size) - py - w - 0.3, width: w + 0.6, height: w + 0.6)
                     if let img = cache.cached(ts, z, tx, ty) { ctx.draw(enhance ? TileEnhancer.enhance(img, key: "\(ts.id)/\(z)/\(tx)/\(ty)") : img, in: rect); continue }
-                    missing += 1
-                    cache.fetch(ts, z, tx, ty) { DispatchQueue.main.async { onTile() } }
+                    if !cache.isAbsent(ts, z, tx, ty) {
+                        missing += 1
+                        cache.fetch(ts, z, tx, ty) { DispatchQueue.main.async { onTile() } }
+                    }
                     let below = base.isEmpty ? 0 : baseResolution((Double(tx) + 0.5) / nd, (Double(ty) + 0.5) / nd)
                     for dz in 1...4 where z - dz >= 0 {          // a coarser tile that is already loaded, scaled up
                         let qx = tx >> dz, qy = ty >> dz
@@ -500,7 +502,7 @@ final class Scene3DController: ObservableObject {
     func pan(forward: Double, right: Double) {
         stopAnimation()
         let k = Terrain3DGeo.metersPerUnit(my: my), a = azimuth * .pi / 180
-        mx += (sin(a) * forward + cos(a) * right) / k
+        mx = min(max(mx + (sin(a) * forward + cos(a) * right) / k, 0), 1)
         my += (-cos(a) * forward + sin(a) * right) / k
         my = min(max(my, 0.001), 0.999)
         apply()
@@ -511,7 +513,7 @@ final class Scene3DController: ObservableObject {
         stopAnimation()
         let k = Terrain3DGeo.metersPerUnit(my: my), a = azimuth * .pi / 180
         let fwd = -y * distance * 0.9 * dt, right = x * distance * 0.9 * dt        // y: cap pushed forward (-) / pulled back (+)
-        mx += (sin(a) * fwd + cos(a) * right) / k
+        mx = min(max(mx + (sin(a) * fwd + cos(a) * right) / k, 0), 1)
         my = min(max(my - (cos(a) * fwd - sin(a) * right) / k, 0.001), 0.999)
         distance = min(Self.maxDistance, max(Self.minDistance, distance * exp(-z * 1.3 * dt)))   // z: cap lifted (-) / pressed down (+)
         azimuth = (azimuth + rz * 80 * dt + 360).truncatingRemainder(dividingBy: 360)            // rz: twist
@@ -844,19 +846,30 @@ final class Scene3DView: SCNView {
         return hypot(px - (ax + t * dx), py - (ay + t * dy))
     }
 
-    /// Tracks within `tolPoints` screen points of a place on the ground (nearest first is not needed: sorted by name like the 2D map).
+    /// Tracks within `tolPoints` screen points of a place on the ground, sorted by name like in the 2D map.
     private func tracksNear(_ gp: (mx: Double, my: Double, mpp: Double), tolPoints: Double) -> [GPXFile] {
+        trackHits(gp, tolPoints: tolPoints).map(\.file)
+            .sorted { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
+    }
+
+    /// The track that is meant by a click: the nearest one (a track rather than a file with waypoints).
+    private func trackNearest(_ gp: (mx: Double, my: Double, mpp: Double)) -> GPXFile? {
+        let hits = trackHits(gp, tolPoints: 6).sorted { $0.distance < $1.distance }
+        return (hits.first { !$0.file.isWaypointFile } ?? hits.first)?.file
+    }
+
+    private func trackHits(_ gp: (mx: Double, my: Double, mpp: Double), tolPoints: Double) -> [(file: GPXFile, distance: Double)] {
         guard let g = outer.grid else { return [] }
         let tol = tolPoints * gp.mpp / g.k                                  // Mercator units
         let step = tol * 0.5
-        var hits: [GPXFile] = []
+        var hits: [(file: GPXFile, distance: Double)] = []
         for t in tracksIn {
             let f = t.file
             guard f.maxX >= gp.mx - tol, f.minX <= gp.mx + tol, f.maxY >= gp.my - tol, f.minY <= gp.my + tol else { continue }
             var best = Double.infinity
             if f.isWaypointFile {
                 for w in f.waypoints { best = min(best, hypot(w.x - gp.mx, w.y - gp.my)) }
-                if best <= tol * 1.5 { hits.append(f) }
+                if best <= tol * 1.5 { hits.append((f, best)) }
                 continue
             }
             for seg in f.lodSegments(step: step) {
@@ -870,9 +883,8 @@ final class Scene3DView: SCNView {
                     prev = q
                 }
             }
-            if best <= tol { hits.append(f) }
+            if best <= tol { hits.append((f, best)) }
         }
-        hits.sort { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
         return hits
     }
 
@@ -995,7 +1007,9 @@ final class Scene3DView: SCNView {
     }
 
     func tracksChanged(_ list: [TrackInput]) {
-        let key = list.map { "\($0.file.id)\($0.selected ? "*" : "")\($0.width)" }.joined(separator: "|") + "#\(list.count)"
+        // (a file that was read again is another object; the color counts as well)
+        let key = list.map { t in "\(ObjectIdentifier(t.file).hashValue)\(t.selected ? "*" : "")\(t.width)/" + (t.color.components ?? []).map { String(format: "%.3f", Double($0)) }.joined(separator: ",") }
+            .joined(separator: "|") + "#\(list.count)"
         tracksIn = list
         if key != tracksKey { tracksKey = key; updateTracks() }
     }
@@ -1095,6 +1109,7 @@ final class Scene3DView: SCNView {
             await MainActor.run {
                 guard let self, self.outer.gen == gen else { return }
                 self.installOuter(g, mesh, tex.image, spec: sp)
+                if self.spec.key != sp.key { self.updateTexture(self.outer); return }        // another map was chosen in the meantime
                 if tex.missing > 0 { self.refineTexture(self.outer, gen, tries: 0) } else { self.outer.busy = false; self.updateLoading() }
             }
         }
@@ -1182,6 +1197,7 @@ final class Scene3DView: SCNView {
             await MainActor.run {
                 guard let self, self.inner.gen == gen, self.outer.gen == outerGen else { return }
                 self.installInner(g, mesh, tex.image, hole: hole, spec: sp)
+                if self.spec.key != sp.key { self.updateTexture(self.inner); return }
                 if tex.missing > 0 { self.refineTexture(self.inner, gen, tries: 0) } else { self.inner.busy = false; self.updateLoading() }
             }
         }
@@ -1298,9 +1314,9 @@ final class Scene3DView: SCNView {
     private func refineTexture(_ lvl: Level, _ gen: Int, tries: Int, idle: Int = 0) {
         guard lvl.gen == gen, lvl.grid != nil, tries < (exportMode && !exportFinal ? 3 : (exportMode ? 600 : 40)) else { if lvl.gen == gen { lvl.busy = false; updateLoading() }; return }
         lvl.busy = true; updateLoading()
-        let seen = arrived
+        let seen = arrived, tg = lvl.texGen                    // (another map chosen meanwhile: its own pictures follow, this row ends)
         Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in
-            guard let self, lvl.gen == gen, let g = lvl.grid else { return }
+            guard let self, lvl.gen == gen, lvl.texGen == tg, let g = lvl.grid else { return }
             if self.arrived == seen && tries > 0 {
                 // no tile arrives any more (they do not exist or the net is gone): in the film give up after about 20 s instead of waiting for minutes
                 if self.exportMode && idle >= 28 { lvl.busy = false; self.updateLoading(); return }
@@ -1311,9 +1327,9 @@ final class Scene3DView: SCNView {
             let cap = self.tileCap
             Task.detached { [weak self] in
                 let tex = TerrainTexture.compose(cmx: g.cmx, cmy: g.cmy, half: g.half, size: size, spec: sp, base: bases, maxTiles: cap, onTile: { [weak self] in self?.arrived += 1 },
-                                                 cancelled: { [weak self] in lvl.gen != gen || self == nil })
+                                                 cancelled: { [weak self] in lvl.gen != gen || lvl.texGen != tg || self == nil })
                 await MainActor.run {
-                    guard let self, lvl.gen == gen else { return }
+                    guard let self, lvl.gen == gen, lvl.texGen == tg else { return }
                     if let img = tex.image { lvl.node?.geometry?.firstMaterial?.diffuse.contents = img; lvl.tex = img }
                     if tex.missing > 0 { self.refineTexture(lvl, gen, tries: tries + 1) } else { lvl.busy = false; self.updateLoading() }
                 }
@@ -1683,7 +1699,7 @@ final class Scene3DView: SCNView {
         guard !dragged, hypot(p.x - downPoint.x, p.y - downPoint.y) < 4 else { return }
         if let name = stampName(at: p), let items = stampItems[name] { onPhotos?(items, event.clickCount >= 2); return }
         // a click on a track selects it (and shows its elevation profile), a double-click opens it
-        if markerName(at: p) == nil, let gp = ground(at: p), let f = tracksNear(gp, tolPoints: 6).last(where: { !$0.isWaypointFile }) ?? tracksNear(gp, tolPoints: 6).last {
+        if markerName(at: p) == nil, let gp = ground(at: p), let f = trackNearest(gp) {
             if event.clickCount >= 2 { onOpenProfile?(f.id) } else { onPick?(f.id) }
         }
     }
@@ -1800,13 +1816,14 @@ struct Scene3DContainer: NSViewRepresentable {
             for w in (f.id == fg ? f.waypoints : markerWaypoints(f)) {
                 let m = markerLook(f, w)
                 list.append(MarkerInput(id: "\(f.id)#\(w.index)", mx: w.x, my: w.y, symbol: m.symbol, rgb: m.rgb, size: Double(m.size), name: w.name, desc: w.desc, file: f.url.lastPathComponent, selected: sel))
-                hasher.combine(w.index); hasher.combine(w.x); hasher.combine(sel); hasher.combine(m.symbol); hasher.combine(m.size)
+                hasher.combine(f.id); hasher.combine(w.index); hasher.combine(w.x); hasher.combine(w.y); hasher.combine(w.name); hasher.combine(w.desc)
+                hasher.combine(sel); hasher.combine(m.symbol); hasher.combine(m.rgb); hasher.combine(m.size)
             }
         }
         if let h = HomePoint.info {
             list.append(MarkerInput(id: "home", mx: Merc.x(lon: h.lon), my: Merc.y(lat: h.lat), symbol: IconCatalog.symbol(for: h.icon),
                                     rgb: IconStyle.rgb(ofIcon: h.icon) ?? [0.55, 0.33, 0.15], size: 1.4, name: L("Home"), selected: false))
-            hasher.combine("home"); hasher.combine(h.lat); hasher.combine(h.icon)
+            hasher.combine("home"); hasher.combine(h.lat); hasher.combine(h.lon); hasher.combine(h.icon)
         }
         hasher.combine(MarkerSize.index)
         return (list, "\(list.count)|\(hasher.finalize())")
@@ -1833,6 +1850,7 @@ private struct HoldButton: View {
     let systemImage: String
     let action: () -> Void
     @StateObject private var hold = HoldState()
+    private func stop() { hold.down = false; hold.timer?.invalidate(); hold.timer = nil }
     var body: some View {
         Image(systemName: systemImage).font(.system(size: 11, weight: .bold))
             .frame(width: 22, height: 22).contentShape(Rectangle())
@@ -1845,7 +1863,8 @@ private struct HoldButton: View {
                         hold?.timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in action() }
                     }
                 }
-                .onEnded { _ in hold.down = false; hold.timer?.invalidate(); hold.timer = nil })
+                .onEnded { _ in stop() })
+            .onDisappear { stop() }
     }
 }
 

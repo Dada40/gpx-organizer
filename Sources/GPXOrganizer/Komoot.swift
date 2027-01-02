@@ -150,58 +150,6 @@ final class KomootClient {
     }
 }
 
-// MARK: Local files (what is already on disk?)
-
-struct LocalGPXIndex {
-    var times: [TimeInterval] = []     // start times found in the files, sorted
-    var ids: Set<String> = []          // Komoot tour numbers found in the files
-    var fits: [(start: TimeInterval, length: Double)] = []      // FIT recordings: start and length
-    var gpxCount = 0, fitCount = 0
-
-    func has(_ t: KomootTour) -> Bool {
-        if ids.contains(t.id) { return true }
-        guard let d = t.date?.timeIntervalSince1970 else { return false }
-        // a FIT recording of about the same length that starts around the same time (the date Komoot gives may be a little off)
-        if t.distance > 300, fits.contains(where: { abs($0.start - d) <= 12 * 3600 && abs($0.length - t.distance) <= t.distance * 0.04 + 150 }) { return true }
-        var lo = 0, hi = times.count
-        while lo < hi { let m = (lo + hi) / 2; if times[m] < d { lo = m + 1 } else { hi = m } }
-        for i in [lo - 1, lo] where i >= 0 && i < times.count && abs(times[i] - d) <= 600 { return true }
-        return false
-    }
-
-    /// Reads the head of every GPX file below `root` (and the start of every FIT file): the first time stamps and Komoot tour references.
-    static func scan(_ root: URL) -> LocalGPXIndex {
-        var idx = LocalGPXIndex()
-        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let iso2 = ISO8601DateFormatter()
-        let timeRe = try! NSRegularExpression(pattern: "<time>([^<]+)</time>")
-        let idRe = try! NSRegularExpression(pattern: "(?:komoot-tour:|komoot\\.[a-z]+/tour/)(\\d+)")
-        guard let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return idx }
-        for case let u as URL in en {
-            let ext = u.pathExtension.lowercased()
-            // a recording that is on disk as a FIT file (from the watch or an earlier import) counts as present too
-            if ext == "fit" {
-                if let s = ForeignTracks.fitSummary(u) { idx.times.append(s.start); idx.fits.append(s); idx.fitCount += 1 }
-                continue
-            }
-            guard ext == "gpx", let h = try? FileHandle(forReadingFrom: u) else { continue }
-            idx.gpxCount += 1
-            let data = (try? h.read(upToCount: 160_000)) ?? Data()
-            try? h.close()
-            let s = String(decoding: data, as: UTF8.self)
-            let ns = s as NSString
-            let full = NSRange(location: 0, length: ns.length)
-            for m in timeRe.matches(in: s, range: full).prefix(3) {
-                let t = ns.substring(with: m.range(at: 1))
-                if let d = iso.date(from: t) ?? iso2.date(from: t) { idx.times.append(d.timeIntervalSince1970) }
-            }
-            for m in idRe.matches(in: s, range: full) { idx.ids.insert(ns.substring(with: m.range(at: 1))) }
-        }
-        idx.times.sort()
-        return idx
-    }
-}
-
 // MARK: Session shared by both sheets
 
 @MainActor
@@ -379,8 +327,8 @@ struct KomootImportSheet: View {
                     Spacer()
                     Text(t.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "").font(.caption).foregroundStyle(.secondary)
                     Text(String(format: "%.1f km", t.distance / 1000)).font(.caption).monospacedDigit().frame(width: 62, alignment: .trailing)
-                    Text(here ? L("on disk") : "missing").font(.caption.bold())
-                        .foregroundStyle(here ? Color.secondary : Color.orange).frame(width: 52, alignment: .trailing)
+                    Text(here ? L("on disk") : L("missing")).font(.caption.bold())
+                        .foregroundStyle(here ? Color.secondary : Color.orange).lineLimit(1).frame(width: 82, alignment: .trailing)
                 }
                 .listRowBackground(here ? nil : Color.orange.opacity(0.12))
             }
@@ -410,14 +358,16 @@ struct KomootImportSheet: View {
         state.loading = true
         defer { state.loading = false }
         let root = model.rootURL
-        async let local = Task.detached(priority: .userInitiated) { LocalGPXIndex.scan(root) }.value
+        async let local = Task.detached(priority: .userInitiated) { KomootMatch.scan(root) }.value
         do {
             let tours = try await session.client.tours()
-            let idx = await local
+            let files = await local
             state.tours = tours
-            state.onDisk = Set(tours.filter { idx.has($0) }.map(\.id))
+            state.onDisk = await Task.detached(priority: .userInitiated) {
+                KomootMatch.present(tours.map { .init(id: $0.id, planned: $0.planned, date: $0.date?.timeIntervalSince1970, distance: $0.distance) }, in: files)
+            }.value
             state.chosen = Set(tours.filter { !state.onDisk.contains($0.id) }.map(\.id))
-            state.status = L("Compared with %@ GPX and %@ FIT files on disk.", "\(idx.gpxCount)", "\(idx.fitCount)")
+            state.status = L("Compared with %@ GPX and %@ FIT files on disk.", "\(files.filter { !$0.isFIT }.count)", "\(files.filter(\.isFIT).count)")
         } catch {
             session.error = error.localizedDescription
             session.phase = .signedOut
@@ -434,7 +384,7 @@ struct KomootImportSheet: View {
             state.status = L("Downloading %@ of %@: %@", "\(done + failed + 1)", "\(todo.count)", "\(t.name)")
             do {
                 var text = String(decoding: try await session.client.gpx(of: t.id), as: UTF8.self)
-                let tag = "<!-- komoot-tour:\(t.id) -->"      // lets the app recognise the file later
+                let tag = KomootMatch.note(t.id)      // lets the app recognise the file later
                 if let r = text.range(of: "?>") { text.insert(contentsOf: "\n" + tag, at: r.upperBound) } else { text = tag + "\n" + text }
                 let url = uniqueURL(for: t)
                 try text.write(to: url, atomically: true, encoding: .utf8)
@@ -449,6 +399,7 @@ struct KomootImportSheet: View {
 
     private func uniqueURL(for t: KomootTour) -> URL {
         var name = t.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").trimmingCharacters(in: .whitespaces)
+        name = String(name.components(separatedBy: .controlCharacters).joined(separator: " ").drop { $0 == "." || $0 == " " }.prefix(120))       // no hidden, no too long name
         if name.isEmpty { name = "Komoot \(t.id)" }
         var url = target.appendingPathComponent(name + ".gpx")
         var n = 2

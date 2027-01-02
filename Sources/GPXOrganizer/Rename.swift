@@ -67,8 +67,8 @@ extension AppModel {
     func beginRename(_ id: String) {
         renameWork?.cancel()
         guard id != rootURL.path else { return }
-        if edit?.url.path == id {
-            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(URL(fileURLWithPath: id).lastPathComponent)")
+        if let open = openForEditing([id]) {
+            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(URL(fileURLWithPath: open).lastPathComponent)")
             a.informativeText = L("Finish editing first (Esc), then you can rename the file."); a.runModal(); return
         }
         renameRestore = selection
@@ -93,7 +93,7 @@ extension AppModel {
         select(id)
         guard wasSelected, sameRow, gap > 0.6, renamingID == nil, id != rootURL.path else { return }
         let w = DispatchWorkItem { [weak self] in
-            guard let self, self.foregroundPath == id, self.multiSelected.isEmpty else { return }
+            guard let self, self.foregroundPath == id, self.multiSelected.isEmpty, self.openForEditing([id]) == nil else { return }
             self.beginRename(id)
         }
         renameWork = w
@@ -151,8 +151,8 @@ extension AppModel {
         }
         remapFileState(from: id, to: new.path)
         for k in cache.keys where k == id || k.hasPrefix(id + "/") { cache.removeValue(forKey: k) }
-        if displayedFolder == id { displayedFolder = new.path }
-        if foregroundPath == id { foregroundPath = nil }
+        if let d = displayedFolder, d == id || d.hasPrefix(id + "/") { displayedFolder = new.path + d.dropFirst(id.count) }
+        if let f = foregroundPath, f == id || f.hasPrefix(id + "/") { foregroundPath = nil }
         pendingSelect = new.path
         reloadTree()
     }

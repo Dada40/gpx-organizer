@@ -174,7 +174,7 @@ extension MapNSView {
         NSAttributedString(string: ct.low, attributes: a).draw(at: CGPoint(x: bar.minX, y: bar.maxY + 3))
         let hs = NSAttributedString(string: ct.high, attributes: a)
         hs.draw(at: CGPoint(x: bar.maxX - hs.size().width, y: bar.maxY + 3))
-        let ts = NSAttributedString(string: ct.mode == .gradient ? "Gradient" : (ct.zones ? L("Heart rate zones") : (ct.mode.channel?.title ?? "")), attributes: [.font: NSFont.boldSystemFont(ofSize: 9), .foregroundColor: NSColor.darkGray])
+        let ts = NSAttributedString(string: ct.mode == .gradient ? L("Gradient") : (ct.zones ? L("Heart rate zones") : (ct.mode.channel?.title ?? "")), attributes: [.font: NSFont.boldSystemFont(ofSize: 9), .foregroundColor: NSColor.darkGray])
         ts.draw(at: CGPoint(x: bar.midX - ts.size().width / 2, y: bar.maxY + 4))
     }
 }

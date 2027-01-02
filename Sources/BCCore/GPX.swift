@@ -148,10 +148,11 @@ public final class GPXFile: Identifiable {
     /// Best guess of what kind of track this is: from the file's own type, else from timestamps and speed.
     public var kind: TrackKind {
         if let h = hint?.lowercased() {
+            // motor vehicles first ("motorcycling" and "motorbike" are no bike rides)
+            if ["motor", "auto", "driv"].contains(where: h.contains) || h.split(whereSeparator: { !$0.isLetter }).contains("car") { return .car }
             if ["mtb", "mountain", "bik", "cycl", "rad", "ride"].contains(where: h.contains) { return .bike }
             if ["run", "jog"].contains(where: h.contains) { return .run }
             if ["hik", "walk", "trek", "wander", "foot"].contains(where: h.contains) { return .hike }
-            if ["car", "auto", "drive", "motor"].contains(where: h.contains) { return .car }
         }
         if isRouteElement || !hasTime { return .planned }
         // timestamps but no clear speed pattern: neutral track icon
@@ -204,15 +205,17 @@ public final class GPXFile: Identifiable {
         return out
     }
 
-    /// Color from the Garmin DisplayColor extension, falling back to a per-file hue.
-    public var color: CGColor {
-        let table: [String: (CGFloat, CGFloat, CGFloat)] = [
+    /// The color names of Garmin's DisplayColor extension.
+    static let garminColors: [String: (CGFloat, CGFloat, CGFloat)] = [
             "Black": (0, 0, 0), "DarkRed": (0.55, 0, 0), "DarkGreen": (0, 0.45, 0), "DarkYellow": (0.6, 0.55, 0),
             "DarkBlue": (0, 0, 0.6), "DarkMagenta": (0.55, 0, 0.55), "DarkCyan": (0, 0.5, 0.55),
             "LightGray": (0.75, 0.75, 0.75), "DarkGray": (0.4, 0.4, 0.4), "Red": (0.95, 0.1, 0.1),
             "Green": (0.1, 0.75, 0.1), "Yellow": (0.95, 0.85, 0), "Blue": (0.1, 0.2, 0.95),
             "Magenta": (0.9, 0.1, 0.8), "Cyan": (0, 0.8, 0.9)]
-        if let c = displayColor, let t = table[c] { return CGColor(red: t.0, green: t.1, blue: t.2, alpha: 1) }
+
+    /// Color from the Garmin DisplayColor extension, falling back to the color of the kind of track.
+    public var color: CGColor {
+        if let c = displayColor, let t = GPXFile.garminColors[c] { return CGColor(red: t.0, green: t.1, blue: t.2, alpha: 1) }
         let c = GPXFile.kindColors[kind] ?? GPXFile.defaultKindColors[.other]!
         return CGColor(red: c[0], green: c[1], blue: c[2], alpha: 1)
     }
@@ -299,13 +302,42 @@ public final class GPXFile: Identifiable {
     /// Text between `<tag>` (found in [from, to)) and the next '<'.
     private static func textOf(_ from: UnsafePointer<UInt8>, _ to: UnsafePointer<UInt8>, _ open: StaticString) -> String? {
         guard let hit = memmem(from, to - from, open.utf8Start, open.utf8CodeUnitCount) else { return nil }
-        let s = up(hit) + open.utf8CodeUnitCount
-        guard let lt = memchr(s, 0x3C, to - s) else { return nil }
-        let e = up(lt)
-        let str = String(decoding: UnsafeBufferPointer(start: s, count: e - s), as: UTF8.self)
-        return str.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return content(up(hit) + open.utf8CodeUnitCount, to)
+    }
+
+    /// The text that starts at `s` and ends at the next tag: entities and CDATA sections are resolved.
+    private static func content(_ s: UnsafePointer<UInt8>, _ to: UnsafePointer<UInt8>) -> String? {
+        var out = "", p = s
+        while p < to, let lt = memchr(p, 0x3C, to - p) {
+            let e = up(lt)
+            out += unescape(String(decoding: UnsafeBufferPointer(start: p, count: e - p), as: UTF8.self))
+            guard to - e >= 9, memcmp(e, "<![CDATA[", 9) == 0 else { return out.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard let c = memmem(e + 9, to - e - 9, "]]>", 3) else { return nil }
+            out += String(decoding: UnsafeBufferPointer(start: e + 9, count: up(c) - e - 9), as: UTF8.self)
+            p = up(c) + 3
+        }
+        return nil
+    }
+
+    /// Resolves &amp; &lt; &gt; &quot; &apos; and character numbers, each exactly once ("&amp;lt;" is the text "&lt;").
+    public static func unescape(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        var out = "", rest = Substring(s)
+        while let a = rest.firstIndex(of: "&") {
+            out += rest[..<a]
+            rest = rest[a...]
+            guard let semi = rest.prefix(12).firstIndex(of: ";") else { out += "&"; rest = rest.dropFirst(); continue }
+            let name = rest[rest.index(after: a)..<semi]
+            var ch: String?
+            switch name {
+            case "amp": ch = "&"; case "lt": ch = "<"; case "gt": ch = ">"; case "quot": ch = "\""; case "apos": ch = "'"
+            default:
+                if name.hasPrefix("#x") || name.hasPrefix("#X") { ch = UInt32(name.dropFirst(2), radix: 16).flatMap(Unicode.Scalar.init).map { String(Character($0)) } }
+                else if name.hasPrefix("#") { ch = UInt32(name.dropFirst()).flatMap(Unicode.Scalar.init).map { String(Character($0)) } }
+            }
+            if let ch { out += ch; rest = rest[rest.index(after: semi)...] } else { out += "&"; rest = rest.dropFirst() }
+        }
+        return out + rest
     }
 
     static func loadFast(_ url: URL) -> GPXFile? {
@@ -322,7 +354,8 @@ public final class GPXFile: Identifiable {
             if let c = textOf(base, min(end, base + 200_000), "<gpxorg:iconcolor>"), !c.isEmpty { f.embeddedIconColor = c }
             if let w = textOf(base, min(end, base + 200_000), "<gpxorg:width>"), let v = Double(w) { f.embeddedWidth = v }
             var p = base
-            var wantName = false, nameSet = false
+            var wantName = false, nameSet = false, inTrack = false
+            var wptCount = 0
             while p < end {
                 guard let lt = memchr(p, 0x3C, end - p) else { break }
                 p = up(lt)
@@ -335,7 +368,13 @@ public final class GPXFile: Identifiable {
                     if eq(p + 2, len, "trkseg") || eq(p + 2, len, "trk") || eq(p + 2, len, "rte") { d.flush() }
                     p = q; continue
                 }
-                if c1 == 0x21 || c1 == 0x3F {                     // comment / declaration
+                if c1 == 0x21, end - p >= 4, p[2] == 0x2D, p[3] == 0x2D {       // comment: may contain tags, ends at "-->"
+                    if let c = memmem(p + 4, end - p - 4, "-->", 3) { p = up(c) + 3; continue } else { break }
+                }
+                if c1 == 0x21, end - p >= 9, memcmp(p, "<![CDATA[", 9) == 0 {
+                    if let c = memmem(p + 9, end - p - 9, "]]>", 3) { p = up(c) + 3; continue } else { break }
+                }
+                if c1 == 0x21 || c1 == 0x3F {                     // declaration
                     if let gt = memchr(p, 0x3E, end - p) { p = up(gt) + 1; continue } else { break }
                 }
                 var q = p + 1
@@ -347,6 +386,7 @@ public final class GPXFile: Identifiable {
                     wantName = false
                     if let lat = attrNumber(q, gt, "lat="), let lon = attrNumber(q, gt, "lon=") {
                         var ele: Double?
+                        var shape: [(lat: Double, lon: Double)] = []
                         if gt[-1] != 0x2F {
                             let closeKey: StaticString = eq(tag, len, "trkpt") ? "</trkpt>" : "</rtept>"
                             if let cl = memmem(gt, end - gt, closeKey.utf8Start, closeKey.utf8CodeUnitCount) {
@@ -355,12 +395,22 @@ public final class GPXFile: Identifiable {
                                     ele = parseDouble(up(hit) + 5, stop)
                                 }
                                 if let th = memmem(gt, stop - gt, "<time>", 6) { d.ptTime = isoSeconds(up(th) + 6, stop) }
+                                if eq(tag, len, "rtept") {                    // the calculated way to the next route point (<gpxx:rpt lat="…" lon="…">)
+                                    var r = gt
+                                    while let hit = memmem(r, stop - r, ":rpt", 4) {
+                                        let a = up(hit) + 4
+                                        guard let e = memchr(a, 0x3E, stop - a) else { break }
+                                        if a.pointee != 0x3E, let la = attrNumber(a, up(e), "lat="), let lo = attrNumber(a, up(e), "lon=") { shape.append((la, lo)) }
+                                        r = up(e)
+                                    }
+                                }
                             }
                         }
                         d.ptLat = lat; d.ptLon = lon; d.ptEle = ele
-                        d.addPoint()
+                        if eq(tag, len, "rtept") { d.addStop(shape) } else { d.addPoint() }
                     }
                 } else if eq(tag, len, "wpt") {
+                    let number = wptCount; wptCount += 1                 // place among all <wpt> elements, also those without a usable position
                     if let lat = attrNumber(q, gt, "lat="), let lon = attrNumber(q, gt, "lon="), abs(lat) <= 90, abs(lon) <= 180 {
                         var name = "", sym = "", desc = "", micon: String?, mcolor: String?, msize: Double?
                         if gt[-1] != 0x2F, let cl = memmem(gt, end - gt, "</wpt>", 6) {
@@ -372,26 +422,20 @@ public final class GPXFile: Identifiable {
                             msize = textOf(gt, up(cl), "<gpxorg:msize>").flatMap { Double($0) }
                         }
                         var w = Waypoint(x: Merc.x(lon: lon), y: Merc.y(lat: lat), name: name, sym: sym)
-                        w.desc = desc; w.iconID = micon; w.colorHex = mcolor; w.size = msize; w.index = f.waypoints.count
+                        w.desc = desc; w.iconID = micon; w.colorHex = mcolor; w.size = msize; w.index = number
                         f.waypoints.append(w)
                     }
                 } else if eq(tag, len, "trkseg") {
                     d.flush()
                 } else if eq(tag, len, "trk") || eq(tag, len, "rte") {
                     if eq(tag, len, "rte") { f.isRouteElement = true }
-                    d.flush(); wantName = !nameSet
-                } else if eq(tag, len, "type"), f.hint == nil, f.pointTotal == 0, f.waypoints.isEmpty,
-                          let lt2 = memchr(gt, 0x3C, end - gt) {
-                    let e = up(lt2)
-                    let t = String(decoding: UnsafeBufferPointer(start: gt + 1, count: e - (gt + 1)), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !t.isEmpty { f.hint = t }
-                } else if wantName, eq(tag, len, "name") {
-                    if let lt2 = memchr(gt, 0x3C, end - gt) {
-                        let e = up(lt2)
-                        let s = String(decoding: UnsafeBufferPointer(start: gt + 1, count: e - (gt + 1)), as: UTF8.self)
-                            .replacingOccurrences(of: "&amp;", with: "&").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !s.isEmpty { f.name = s; nameSet = true; wantName = false }
-                    }
+                    d.flush(); wantName = !nameSet; inTrack = true
+                } else if eq(tag, len, "link"), gt[-1] != 0x2F, let c = memmem(gt, end - gt, "</link>", 7) {        // (a link has a <type> of its own)
+                    p = up(c) + 7; continue
+                } else if eq(tag, len, "type"), inTrack, f.hint == nil, f.pointTotal == 0, let t = content(gt + 1, end), !t.isEmpty {
+                    f.hint = t
+                } else if wantName, eq(tag, len, "name"), let s = content(gt + 1, end), !s.isEmpty {
+                    f.name = s; nameSet = true; wantName = false
                 }
                 p = gt + 1
             }
@@ -414,10 +458,33 @@ public final class GPXFile: Identifiable {
         var ptTime: Double?, lastTime: Double?
         var wptName = "", wptSym = "", wptDesc = "", wptIcon: String?, wptColor: String?, wptSize: Double?, trackNameSet = false
         var lastEle: Double?
+        var wptCount = 0
         let minStep = 2.5e-8   // ≈ 1 m in Web-Mercator units; thin out dense points
         init(_ f: GPXFile) { self.f = f }
 
+        // a route is put together when all its points are known
+        private var stops: [(stop: RouteShape.Stop, time: Double?)] = []
+        private var shape: [(lat: Double, lon: Double)] = []
+
+        func addStop(_ shape: [(lat: Double, lon: Double)]) {
+            stops.append((.init(lat: ptLat, lon: ptLon, ele: ptEle, shape: shape), ptTime))
+            ptTime = nil
+        }
+        private func addRoute() {
+            guard !stops.isEmpty else { return }
+            let all = stops
+            stops = []
+            if let line = RouteShape.line(all.map(\.stop)) {
+                // (the times of such a route are those of the planning, one second apart: only the day is of use)
+                if f.startTime == nil { f.startTime = all.lazy.compactMap(\.time).first }
+                for p in line { ptLat = p.lat; ptLon = p.lon; ptEle = p.ele; ptTime = nil; addPoint() }
+            } else {
+                for s in all { ptLat = s.stop.lat; ptLon = s.stop.lon; ptEle = s.stop.ele; ptTime = s.time; addPoint() }
+            }
+        }
+
         func flush() {
+            addRoute()
             if cur.count >= 4 { f.segments.append(cur) }
             cur = []; lastX = -1; lastY = -1; haveLast = false; lastEle = nil; winD = []; winE = []; eleBase = nil
         }
@@ -426,11 +493,16 @@ public final class GPXFile: Identifiable {
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes a: [String: String]) {
             stack.append(name); text = ""
+            if stack.contains("rtept"), RouteShape.isShapePoint(name) {
+                if let la = Double(a["lat"] ?? ""), let lo = Double(a["lon"] ?? "") { shape.append((la, lo)) }
+                return
+            }
+            if name == "rtept" { shape = [] }
             switch name {
             case "trkseg": flush()
             case "rte": f.isRouteElement = true; flush()
             case "trkpt", "rtept", "wpt":
-                ptLat = Double(a["lat"] ?? "") ?? 0; ptLon = Double(a["lon"] ?? "") ?? 0; ptEle = nil; ptTime = nil; wptName = ""; wptSym = ""; wptDesc = ""; wptIcon = nil; wptColor = nil; wptSize = nil
+                ptLat = Double(a["lat"] ?? "") ?? .nan; ptLon = Double(a["lon"] ?? "") ?? .nan; ptEle = nil; ptTime = nil; wptName = ""; wptSym = ""; wptDesc = ""; wptIcon = nil; wptColor = nil; wptSize = nil
             default: break
             }
         }
@@ -459,11 +531,13 @@ public final class GPXFile: Identifiable {
                 else if (parent == "trk" || parent == "rte") && !trackNameSet && !t.isEmpty { f.name = t; trackNameSet = true }
             case "gpxx:DisplayColor", "gpxtrx:DisplayColor":
                 if f.displayColor == nil { f.displayColor = text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            case "trkpt", "rtept": addPoint()
+            case "trkpt": addPoint()
+            case "rtept": addStop(shape)
             case "wpt":
+                let number = wptCount; wptCount += 1
                 guard abs(ptLat) <= 90, abs(ptLon) <= 180 else { break }          // an impossible position (also "inf", "nan") is not shown
                 var w = Waypoint(x: Merc.x(lon: ptLon), y: Merc.y(lat: ptLat), name: wptName, sym: wptSym)
-                w.desc = wptDesc; w.iconID = wptIcon; w.colorHex = wptColor; w.size = wptSize; w.index = f.waypoints.count
+                w.desc = wptDesc; w.iconID = wptIcon; w.colorHex = wptColor; w.size = wptSize; w.index = number
                 f.waypoints.append(w)
             case "trkseg", "rte": flush()
             default: break
@@ -486,10 +560,10 @@ public final class GPXFile: Identifiable {
                 if let lt = lastTime, t > lt, t - lt <= 180 { f.movingSeconds += t - lt; f.movingMeters += step }
                 lastTime = t; ptTime = nil
             }
-            if let e = ptEle {
+            if let e = ptEle, e.isFinite {
                 // median of the last ~100 m of track (robust against GPS spikes), then count climbs with a 4 m hysteresis (ignores GPS height noise)
                 winD.append(f.distance); winE.append(e)
-                while let d0 = winD.first, f.distance - d0 > 100, winD.count > 1 { winD.removeFirst(); winE.removeFirst() }
+                while let d0 = winD.first, f.distance - d0 > 100 || winD.count > 150, winD.count > 1 { winD.removeFirst(); winE.removeFirst() }     // (a pause adds thousands of points at one place)
                 let m = median(winE)
                 if let b = eleBase {
                     if m - b >= 4 { f.ascent += m - b; eleBase = m } else if b - m >= 4 { eleBase = m }
@@ -525,7 +599,7 @@ enum NSColorLike {
     }
 }
 
-/// "2012-04-14T10:22:33(.123)Z" -> seconds since 1970 (time zone ignored: only differences matter).
+/// "2012-04-14T10:22:33(.123)Z" or "…+02:00" -> seconds since 1970 (without a time zone: UTC).
 func isoSeconds(_ p: UnsafePointer<UInt8>, _ end: UnsafePointer<UInt8>) -> Double? {
     guard end - p >= 19 else { return nil }
     func d(_ i: Int, _ n: Int) -> Int? {
@@ -540,9 +614,16 @@ func isoSeconds(_ p: UnsafePointer<UInt8>, _ end: UnsafePointer<UInt8>) -> Doubl
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
     let days = era * 146097 + doe - 719468
     var t = Double(days * 86400 + h * 3600 + mi * 60 + sec)
+    var i = 19
     if end - p > 20, p[19] == 0x2E {
-        var f = 0.1, i = 20
+        var f = 0.1
+        i = 20
         while p + i < end, p[i] >= 48, p[i] <= 57 { t += Double(p[i] - 48) * f; f /= 10; i += 1 }
+    }
+    // offset from UTC: +hh:mm, +hhmm or +hh
+    if end - p >= i + 3, p[i] == 0x2B || p[i] == 0x2D, let oh = d(i + 1, 2) {
+        let m = end - p >= i + 6 && p[i + 3] == 0x3A ? d(i + 4, 2) : (end - p >= i + 5 ? d(i + 3, 2) : nil)
+        t -= Double(oh * 3600 + (m ?? 0) * 60) * (p[i] == 0x2B ? 1 : -1)
     }
     return t
 }

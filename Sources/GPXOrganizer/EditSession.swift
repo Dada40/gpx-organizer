@@ -21,7 +21,7 @@ final class EditSession: ObservableObject {
 
     let url: URL
     @Published private(set) var version = 0
-    @Published var selection: Set<Vertex> = []
+    @Published var selection: Set<Vertex> = [] { didSet { selectedCache = nil } }
     /// Click on empty map adds a point after the selected one (or at the end).
     @Published var addMode = true
     private(set) var doc: GPXDocument { didSet { rebuild(); version += 1; rowsDirty = true } }
@@ -30,14 +30,17 @@ final class EditSession: ObservableObject {
     private var undoStack: [GPXDocument] = []
     private var redoStack: [GPXDocument] = []
     private var rowCache: [Row] = []
-    private var rowByVertex: [Vertex: Row] = [:]
+    private var segStart: [[Int]] = []             // row number (from 0) of the first point of every segment: [track][segment]
     private var rowsDirty = true
+    /// Counts up whenever `rows` has been made anew (the point list reloads then).
+    private(set) var rowsRevision = 0
+    private var selectedCache: [Row]?
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var document: GPXDocument { doc }
     var pointCount: Int { doc.pointCount }
-    var primary: Vertex? { selection.sorted { ($0.t, $0.s, $0.i) < ($1.t, $1.s, $1.i) }.last }
+    var primary: Vertex? { selection.max { ($0.t, $0.s, $0.i) < ($1.t, $1.s, $1.i) } }
 
     init(url: URL, doc: GPXDocument) {
         self.url = url; self.doc = doc
@@ -52,8 +55,12 @@ final class EditSession: ObservableObject {
             var dist = 0.0
             var n = 0
             var prev: GPXPoint?
+            var starts: [[Int]] = []
+            out.reserveCapacity(doc.pointCount); pts.reserveCapacity(doc.pointCount)
             for (ti, t) in doc.tracks.enumerated() {
+                starts.append([])
                 for (si, s) in t.segments.enumerated() {
+                    starts[ti].append(n)
                     for (pi, p) in s.enumerated() {
                         if let q = prev { dist += haversineMeters(q, p) }
                         prev = p; n += 1
@@ -63,20 +70,21 @@ final class EditSession: ObservableObject {
                 }
             }
             // time, speed and direction of the leg to the next point
+            let secs = pts.map { $0.time.flatMap(parseISOSeconds) }
             for i in 0..<max(0, out.count - 1) {
                 let a = pts[i], b = pts[i + 1]
                 var r = out[i]
                 let len = haversineMeters(a, b)
                 r.legDist = len
-                if let ta = a.time.flatMap(parseISOSeconds), let tb = b.time.flatMap(parseISOSeconds), tb >= ta {
+                if let ta = secs[i], let tb = secs[i + 1], tb >= ta {
                     r.legTime = tb - ta
                     if tb > ta { r.legSpeed = len / (tb - ta) * 3.6 }
                 }
                 if len > 0.5 { r.legBearing = Self.bearing(a, b) }
                 out[i] = r
             }
-            rowCache = out; rowsDirty = false
-            rowByVertex = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) })
+            rowCache = out; segStart = starts; rowsDirty = false
+            rowsRevision += 1; selectedCache = nil
         }
         return rowCache
     }
@@ -89,7 +97,15 @@ final class EditSession: ObservableObject {
         return d < 0 ? d + 360 : d
     }
 
-    func row(for v: Vertex) -> Row? { _ = rows; return rowByVertex[v] }
+    /// Position of a point in `rows`.
+    func rowIndex(_ v: Vertex) -> Int? {
+        let r = rows
+        guard segStart.indices.contains(v.t), segStart[v.t].indices.contains(v.s) else { return nil }
+        let i = segStart[v.t][v.s] + v.i
+        return i >= 0 && i < r.count && r[i].id == v ? i : nil
+    }
+
+    func row(for v: Vertex) -> Row? { rowIndex(v).map { rows[$0] } }
 
     /// Row closest to a distance (metres from start) along the route.
     func nearestRow(distance d: Double) -> Row? {
@@ -106,9 +122,14 @@ final class EditSession: ObservableObject {
         return rows.filter { $0.dist >= lo && $0.dist <= hi }
     }
 
-    /// Selected rows (for highlighting in the elevation profile).
+    /// Selected rows in the order of the track (for highlighting in the elevation profile and on the map; asked for at every redraw,
+    /// so the list is kept until the selection or the points change).
     var selectedRows: [Row] {
-        selection.compactMap { row(for: $0) }.sorted { $0.dist < $1.dist }
+        let all = rows
+        if let c = selectedCache { return c }
+        let out = selection.compactMap { rowIndex($0) }.sorted().map { all[$0] }
+        selectedCache = out
+        return out
     }
 
     func commitMove() { rowsDirty = true; version += 1 }
@@ -126,7 +147,9 @@ final class EditSession: ObservableObject {
     /// Call once before a gesture/edit that changes the document.
     func pushUndo() {
         undoStack.append(doc); redoStack.removeAll(); dirty = true
-        if undoStack.count > 200 { undoStack.removeFirst() }
+        // 200 steps; fewer for very long tracks (every step keeps all points: 20 steps are always there)
+        let most = max(20, min(200, 2_000_000 / max(1, doc.pointCount)))
+        if undoStack.count > most { undoStack.removeFirst(undoStack.count - most) }
     }
 
     func undo() {
@@ -143,8 +166,9 @@ final class EditSession: ObservableObject {
         guard doc.tracks.indices.contains(v.t), doc.tracks[v.t].segments.indices.contains(v.s),
               doc.tracks[v.t].segments[v.s].indices.contains(v.i) else { return }
         let was = rowsDirty
-        doc.tracks[v.t].segments[v.s][v.i].lat = Merc.lat(y: my)
-        doc.tracks[v.t].segments[v.s][v.i].lon = Merc.lon(x: mx)
+        var p = doc.tracks[v.t].segments[v.s][v.i]
+        p.lat = Merc.lat(y: my); p.lon = Merc.lon(x: mx)
+        doc.tracks[v.t].segments[v.s][v.i] = p                     // one change (the document is evaluated after every change)
         rowsDirty = was
     }
 
@@ -185,15 +209,19 @@ final class EditSession: ObservableObject {
     func deleteSelected() {
         guard !selection.isEmpty else { return }
         pushUndo()
-        // remove from the back of each segment so indices stay valid; keep at least two points per segment
-        let groups = Dictionary(grouping: selection) { [$0.t, $0.s] }
-        for (key, vs) in groups {
+        // all points at once (the document is replaced a single time); at least two points per segment stay
+        var tracks = doc.tracks
+        for (key, vs) in Dictionary(grouping: selection, by: { [$0.t, $0.s] }) {
             let t = key[0], s = key[1]
-            guard doc.tracks.indices.contains(t), doc.tracks[t].segments.indices.contains(s) else { continue }
-            for v in vs.sorted(by: { $0.i > $1.i }) where doc.tracks[t].segments[s].count > 2 && doc.tracks[t].segments[s].indices.contains(v.i) {
-                doc.tracks[t].segments[s].remove(at: v.i)
+            guard tracks.indices.contains(t), tracks[t].segments.indices.contains(s) else { continue }
+            let seg = tracks[t].segments[s]
+            var gone = Set(vs.map(\.i).filter { seg.indices.contains($0) })
+            if seg.count - gone.count < 2 {
+                for i in gone.sorted().prefix(2 - (seg.count - gone.count)) { gone.remove(i) }
             }
+            tracks[t].segments[s] = seg.indices.filter { !gone.contains($0) }.map { seg[$0] }
         }
+        doc.tracks = tracks
         selection = []
     }
 
@@ -249,7 +277,7 @@ extension EditSession {
                 n += s.count
                 if part.count >= 2 { segs.append(part) }
             }
-            if !segs.isEmpty { out.append(GPXTrackData(name: t.name, isRoute: t.isRoute, segments: segs)) }
+            if !segs.isEmpty { var c = t; c.segments = segs; out.append(c) }
         }
         return out
     }
@@ -263,6 +291,7 @@ extension EditSession {
         a.tracks = Self.keep(doc, 0...at)
         b.tracks = Self.keep(doc, at...(total - 1))
         b.waypoints = []
+        a.komootTours = []; b.komootTours = []              // a part is not the tour of Komoot any more (the original file stays)
         guard !a.tracks.isEmpty, !b.tracks.isEmpty else { return nil }
         return (a, b)
     }

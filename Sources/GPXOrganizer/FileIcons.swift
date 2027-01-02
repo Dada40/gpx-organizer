@@ -6,6 +6,10 @@ extension AppModel {
     /// Sets (or with nil clears) the icon of the given files by writing its *name* into the GPX file
     /// (`gpxorg:icon` in the metadata). The files are the only place icons are kept; other formats cannot store one.
     func setIcon(_ idsIn: [String], _ name: String?) {
+        if let e = openForEditing(idsIn) {          // saving the edited file would write the old icon again
+            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(URL(fileURLWithPath: e).lastPathComponent)")
+            a.informativeText = L("Finish editing first (Esc)."); a.runModal(); return
+        }
         guard let ids = convertToGPXIfNeeded(idsIn) else { return }
         var failed: [String] = []
         for id in ids {
@@ -95,7 +99,7 @@ enum IconStyle {
         let table: [(String, String)] = [("city (large)", "city"), ("city (medium)", "town"), ("city", "village"), ("summit", "mountains"),
             ("parking", "parking"), ("lodge", "lodging"), ("residence", "home"), ("trail head", "hike"), ("campground", "camp"),
             ("restaurant", "restaurant"), ("shower", "spring"), ("boat ramp", "sailing"), ("park", "tree"), ("scenic", "viewpoint"),
-            ("bank", "cash"), ("navaid", "radio-tower"), ("triangle", "triangle"), ("circle", "circle"), ("flag", "flag"), ("pin", "pin")]
+            ("bank", "cash"), ("shopping", "shop"), ("navaid", "radio-tower"), ("triangle", "triangle"), ("circle", "circle"), ("flag", "flag"), ("pin", "pin")]
         for (k, v) in table where s.contains(k) { return v }
         return "waypoint"
     }
@@ -176,8 +180,10 @@ enum IconCatalog {
     /// Looks a stored name up; older files may still hold an SF Symbol name, which is accepted too.
     static func entry(_ stored: String) -> Entry? {
         let id = stored == "shower" || stored == "shower.fill" ? "waterfall" : stored      // files written earlier used "shower"
-        return groups.flatMap { $0.1 }.first { $0.id == id || $0.symbol == id }
+        return byID[id] ?? bySymbol[id]
     }
+    private static let byID = Dictionary(groups.flatMap { $0.1 }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    private static let bySymbol = Dictionary(groups.flatMap { $0.1 }.map { ($0.symbol, $0) }, uniquingKeysWith: { a, _ in a })
     static func symbol(for stored: String) -> String { entry(stored)?.symbol ?? stored }
     static func color(_ stored: String) -> Color { entry(stored)?.color ?? .teal }
 }

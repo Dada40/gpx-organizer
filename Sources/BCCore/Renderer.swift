@@ -78,6 +78,7 @@ public enum MapRenderer {
             if cancelled() { return nil }
             guard let li = t.levelIndex(unitsPerPixel: unitsPerPixel) else { continue }
             for si in t.subdivisions(level: li, in: area) {
+                if cancelled() { return nil }
                 for f in t.features(sub: si) {
                     switch f.kind {
                     case .polygon:
@@ -129,6 +130,7 @@ public enum MapRenderer {
         }
 
         for it in polys {
+            if cancelled() { return nil }
             guard let fill = map.typ?.polygons[it.f.type]?.fill ?? MapStyle.polygon(it.f.type)?.0 else { continue }
             ctx.setFillColor(fill)
             ctx.addPath(path(it.f, close: true)); ctx.fillPath()

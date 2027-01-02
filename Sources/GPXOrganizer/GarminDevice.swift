@@ -70,7 +70,7 @@ struct GarminVolume: Identifiable, Hashable {
         return text.contains("garmin")
     }
 
-    private static func ensureAccess() {
+    static func ensureAccess() {
         let fm = FileManager.default
         guard Thread.isMainThread, MTPClient.devicePresent() else { return }
         let vols = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Volumes"), includingPropertiesForKeys: [.volumeIsRootFileSystemKey], options: [.skipsHiddenFiles])) ?? []
@@ -89,15 +89,28 @@ struct GarminVolume: Identifiable, Hashable {
     }
     #endif
 
+    /// The drives connected to this computer, without touching them. Network drives are left out: one that does not answer would stop the search.
+    private static func localVolumes() -> [URL] {
+        var list: UnsafeMutablePointer<statfs>?
+        let n = getmntinfo_r_np(&list, MNT_NOWAIT)
+        defer { free(list) }
+        guard n > 0, let list else { return [] }
+        return (0..<Int(n)).compactMap { i in
+            var s = list[i]
+            guard s.f_flags & UInt32(MNT_LOCAL) != 0, s.f_flags & UInt32(MNT_DONTBROWSE) == 0 else { return nil }          // (no backups and other hidden drives)
+            let path = withUnsafePointer(to: &s.f_mntonname) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+            return path.hasPrefix("/Volumes/") && !path.contains("/.") ? URL(fileURLWithPath: path, isDirectory: true) : nil
+        }
+    }
+
     /// All drives that look like a Garmin device.
     static func find() -> [GarminVolume] {
         #if APPSTORE
         ensureAccess()
         #endif
         let fm = FileManager.default
-        let vols = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Volumes"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         var out: [GarminVolume] = []
-        for v in vols {
+        for v in localVolumes() {
             let items = (try? fm.contentsOfDirectory(at: v, includingPropertiesForKeys: nil)) ?? []
             guard let g = items.first(where: { $0.lastPathComponent.caseInsensitiveCompare("Garmin") == .orderedSame }) else { continue }
             let inside = ((try? fm.contentsOfDirectory(at: g, includingPropertiesForKeys: nil)) ?? []).map { $0.lastPathComponent.lowercased() }
@@ -122,7 +135,7 @@ struct GarminVolume: Identifiable, Hashable {
     /// What the Mac sees: for the message when no device is found.
     static func diagnostics() -> String {
         let vols = ((try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []).filter { !$0.hasPrefix(".") }
-        return "Drives the Mac shows: " + (vols.isEmpty ? "none" : vols.joined(separator: ", ")) + " – none of them has a Garmin folder.\nUSB: no Garmin device (vendor 091E) reported by macOS."
+        return L("Drives the Mac shows: %@ – none of them has a Garmin folder.\nUSB: no Garmin device (vendor 091E) reported by macOS.", vols.isEmpty ? L("none") : vols.joined(separator: ", "))
     }
 
     /// Unmounts the drive; false when the system could not (a program still uses it).
@@ -145,12 +158,17 @@ final class SendJob: ObservableObject {
     @Published var asRoute = false
     @Published var eject = true
     private let queue = MTPClient.usbQueue
+    private var waiting: MTPClient.Cancel?
+    @Published var holder: UsbHolder?                // the program that has the watch
+
+    /// The window was closed: nobody waits for the watch any more (files that are being sent are sent to the end).
+    func stopWaiting() { waiting?.set() }
 
     var volume: GarminVolume? { volumes.first { $0.id == volumeID } }
     var hasTarget: Bool { volume != nil || mtpPresent }
 
     func look() {
-        volumes = GarminVolume.find()
+        volumes = MTPClient.watchPresent() ? [] : GarminVolume.find()
         if volumeID == nil || volume == nil { volumeID = volumes.first?.id }
         mtpPresent = volumes.isEmpty && MTPClient.devicePresent()
     }
@@ -159,7 +177,9 @@ final class SendJob: ObservableObject {
     static func deviceName(_ id: String, ext: String) -> String {
         let base = URL(fileURLWithPath: id).deletingPathExtension().lastPathComponent
         let ok = base.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || " -_().".unicodeScalars.contains($0) ? Character($0) : "_" }
-        return String(ok) + "." + ext
+        // (a name that is too long cannot be sent, one that begins with a dot is not seen)
+        let name = String(ok).drop { $0 == "." || $0 == " " }.prefix(100)
+        return (name.isEmpty ? "Track" : String(name)) + "." + ext
     }
 
     /// GPX text of a file (any supported format).
@@ -178,7 +198,7 @@ final class SendJob: ObservableObject {
 
     func send(_ ids: [String]) {
         guard !busy else { return }
-        busy = true; finished = false; failed = false
+        busy = true; finished = false; failed = false; holder = nil
         status = L("Preparing …")
         let route = asRoute
         var files: [(String, Data)] = []
@@ -209,7 +229,7 @@ final class SendJob: ObservableObject {
                     }
                     if !bad {
                         result = (done == 1 ? L("1 file copied to %@/Garmin/%@.", "\(v.url.lastPathComponent)", "\(dir.lastPathComponent)") : L("%@ files copied to %@/Garmin/%@.", "\(done)", "\(v.url.lastPathComponent)", "\(dir.lastPathComponent)"))
-                        if !skippedList.isEmpty { result += " Skipped (no track): \(skippedList.joined(separator: ", "))." }
+                        if !skippedList.isEmpty { result += L(" Skipped (no track): %@.", skippedList.joined(separator: ", ")) }
                         if doEject {
                             if v.eject() { result += L(" The device was ejected: unplug it now; it takes over the new courses when it starts.") }
                             else { result += L(" The device could not be ejected (a program is still using it): eject it in the Finder before unplugging it.") }
@@ -221,14 +241,17 @@ final class SendJob: ObservableObject {
             return
         }
         // MTP device
-        let total = files.count, skippedList = skipped
+        let total = files.count, skippedList = skipped, cancel = MTPClient.Cancel()
+        waiting = cancel
         queue.async { [weak self] in
             var result = ""
             var bad = false
             do {
-                let c = try MTPClient()
+                let c = try MTPClient.connect(cancel: cancel) { sec, other in
+                    DispatchQueue.main.async { self?.holder = other; self?.status = L("The watch is changing to file transfer. This takes about 45 seconds after plugging it in … (%@ s)", "\(sec)") }
+                }
                 defer { c.close() }
-                try c.openSession()
+                DispatchQueue.main.async { self?.holder = nil }
                 guard let (sid, folder) = try c.findNewFilesFolder() else { throw MTPError.failed(L("The folder GARMIN/NewFiles was not found on the device.")) }
                 var taken = Set(try c.children(storage: sid, parent: folder).map { $0.name.lowercased() })      // never a second file of the same name
                 for (i, f) in files.enumerated() {
@@ -240,10 +263,11 @@ final class SendJob: ObservableObject {
                     try c.upload(name: name, data: f.1, storage: sid, parent: folder)
                 }
                 result = (total == 1 ? L("1 file sent to GARMIN/NewFiles.") : L("%@ files sent to GARMIN/NewFiles.", "\(total)"))
-                if !skippedList.isEmpty { result += " Skipped (no track): \(skippedList.joined(separator: ", "))." }
+                if !skippedList.isEmpty { result += L(" Skipped (no track): %@.", skippedList.joined(separator: ", ")) }
                 result += L(" Disconnect the device; it takes over the new courses then.")
-            } catch MTPError.busy {
-                bad = true; result = L("Another program is using the device (for example “Android File Transfer” or Garmin Express). Quit it and try again.")
+            } catch MTPError.busy(let h) {
+                bad = true; result = MTPError.busy(h).localizedDescription
+                DispatchQueue.main.async { self?.holder = h }
             } catch { bad = true; result = error.localizedDescription }
             DispatchQueue.main.async { self?.status = result; self?.busy = false; self?.failed = bad; self?.finished = !bad }
         }
@@ -297,6 +321,7 @@ struct GarminSendSheet: View {
                     Text(job.status).font(.callout).foregroundStyle(job.failed ? Color.red : (job.finished ? Color.green : Color.secondary))
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let h = job.holder, h.isApp, !job.finished { Button(L("Quit “%@”", h.name)) { h.quit() } }
             }
             Spacer(minLength: 0)
             HStack {
@@ -310,6 +335,13 @@ struct GarminSendSheet: View {
         .padding(18)
         .frame(width: 520, height: 470)
         .onAppear { job.look() }
+        .onDisappear { job.stopWaiting() }
+        .task {                                       // a device that is plugged in now shows up by itself
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if !Task.isCancelled, !job.busy, !job.finished, job.volumes.isEmpty, job.mtpPresent != MTPClient.devicePresent() || MTPClient.isDrive() { job.look() }
+            }
+        }
     }
 }
 

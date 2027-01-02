@@ -65,12 +65,7 @@ enum AppSettings {
         NSApplication.shared.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = L("Welcome to GPX Organizer")
-        a.informativeText = """
-        Where should your maps be stored?
-
-        A maps folder holds Garmin maps and the downloaded tiles of the four built-in online maps \
-        (OpenTopoMap, TopPlusOpen, TopPlusOpen gray, OpenStreetMap).
-        """
+        a.informativeText = L("Where should your maps be stored?\n\nA maps folder holds Garmin maps and the downloaded tiles of the four built-in online maps (OpenTopoMap, TopPlusOpen, TopPlusOpen gray, OpenStreetMap).")
         a.addButton(withTitle: L("Create Default Folder"))
         a.addButton(withTitle: L("Choose Folder …"))
         var folder = defaultMapsFolder

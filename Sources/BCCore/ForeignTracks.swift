@@ -61,7 +61,7 @@ public enum ForeignTracks {
         let headerSize = Int(b[0])
         guard headerSize >= 12, headerSize <= 16 else { return nil }
         let dataSize = Int(b[4]) | Int(b[5]) << 8 | Int(b[6]) << 16 | Int(b[7]) << 24
-        let end = min(b.count, headerSize + dataSize)
+        let end = dataSize > 0 ? min(b.count, headerSize + dataSize) : b.count       // (0: the recording was not finished properly)
         struct Field { var num: Int; var size: Int; var type: Int }
         struct Def { var big: Bool; var global: Int; var fields: [Field]; var devSize: Int; var total: Int }
         var defs: [Int: Def] = [:]
@@ -82,7 +82,7 @@ public enum ForeignTracks {
                 let local = Int(h >> 5) & 0x03, offset = UInt32(h & 0x1F)
                 guard let d = defs[local], pos + d.total <= end else { break }
                 var ts = (lastTS & ~UInt32(0x1F)) + offset
-                if offset < (lastTS & 0x1F) { ts += 32 }
+                if offset < (lastTS & 0x1F) { ts &+= 32 }                // (a damaged time must not stop the program)
                 lastTS = ts
                 if d.global == 20 { addRecord(d, at: pos, ts: ts) }
                 pos += d.total
@@ -172,7 +172,7 @@ public enum ForeignTracks {
             guard abs(lon) > 0.001, abs(lat) > 0.001, abs(lat) <= 90, abs(lon) <= 180 else { return }
             // The raw GPS heights of these logs jump by 100+ m (and 0 = no fix); they are not usable, so only position and time are kept.
             let ele: Double? = nil
-            let t = Int(f[6]).map(isoUTC)
+            let t = Int(f[6]).flatMap { (0..<10_000_000_000).contains($0) ? isoUTC($0) : nil }
             pts.append(GPXPoint(lat: lat, lon: lon, ele: ele, time: t))
         }
         guard pts.count >= 2 else { return nil }
@@ -381,7 +381,7 @@ public enum ForeignTracks {
         }
         func chain(_ s0: Int) -> [Int] {
             var out: [Int] = []; var s = s0
-            while s < 0xFFFFFFFA, s < fat.count, out.count < 100_000 { out.append(s); s = fat[s] }
+            while s < 0xFFFFFFFA, s < fat.count, out.count <= d.count / ss { out.append(s); s = fat[s] }        // (a chain that runs in a circle ends)
             return out
         }
         func read(_ s: Int) -> Data {

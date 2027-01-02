@@ -85,10 +85,10 @@ public final class Tile {
     private func load() {
         lock.lock(); defer { lock.unlock() }
         if loaded { return }
-        loaded = true
+        defer { loaded = true }                            // only when everything is there (other threads wait for the lock until then)
         guard let t = tre else { return }
         rgn = isGMP ? t : opener("RGN")
-        if let r = rgn { rgnData = r.u32(rgnHdr + 0x15); rgnLen = r.u32(rgnHdr + 0x19) }
+        if let r = rgn { rgnData = r.u32(rgnHdr + 0x15); rgnLen = max(0, min(r.u32(rgnHdr + 0x19), r.size - rgnData)) }      // (never beyond the end of a damaged file)
 
         if !isGMP, let l = opener("LBL"), l.size > 0x60 {
             lbl = l
@@ -102,7 +102,7 @@ public final class Tile {
         let h = treHdr
         let lp = t.u32(h + 0x21), ls = t.u32(h + 0x25), sp = t.u32(h + 0x29), ss = t.u32(h + 0x2D)
         var raw: [(zoom: Int, bits: Int, n: Int)] = []
-        for i in 0..<(ls / 4) {
+        for i in 0..<min(ls / 4, 64) {
             raw.append((t.u8(lp + i * 4) & 0x0F, t.u8(lp + i * 4 + 1) & 0x1F, t.u16(lp + i * 4 + 2)))
         }
         var first = 0
@@ -145,7 +145,7 @@ public final class Tile {
         for i in 0..<n {
             func range(_ s: [Int], _ sec: (Int, Int)) -> Range<Int> {
                 let a = sec.0 + s[i]
-                let b = i + 1 < n ? sec.0 + s[i + 1] : sec.0 + sec.1
+                let b = min(r.size, i + 1 < n ? sec.0 + s[i + 1] : sec.0 + sec.1)
                 return a < b ? a..<b : 0..<0
             }
             subs[i].polyg2 = range(sg, pg)
@@ -154,7 +154,7 @@ public final class Tile {
         }
     }
 
-    public func ensureLoaded() { if !loaded { load() } }
+    public func ensureLoaded() { load() }                  // (always through the lock: the map is drawn and searched by several threads)
 
     /// Frees the decoded features (they are decoded again when needed). Used after a one-off analysis of a map.
     public func dropFeatureCache() { lock.lock(); cache.removeAll(); lock.unlock() }
@@ -177,6 +177,7 @@ public final class Tile {
         ensureLoaded()
         let lv = levels[level]
         var out: [Int] = []
+        guard lv.firstSub < subs.count else { return [] }        // incomplete map file
         for i in lv.firstSub..<min(subs.count, lv.firstSub + lv.count) {
             let s = subs[i]
             let b = Bounds(north: s.cy + s.hh, east: s.cx + s.hw, south: s.cy - s.hh, west: s.cx - s.hw)
@@ -208,7 +209,7 @@ public final class Tile {
         if !s.polyl2.isEmpty { decodeExtPoly(r, s.polyl2, s, line: true, &out) }
         if !s.point2.isEmpty { decodeExtPoints(r, s.point2, s, &out) }
         let start = rgnData + s.rgnOffset
-        let end = idx + 1 < subs.count ? rgnData + subs[idx + 1].rgnOffset : rgnData + rgnLen
+        let end = min(r.size, idx + 1 < subs.count ? rgnData + subs[idx + 1].rgnOffset : rgnData + rgnLen)
         if end <= start { return out }
 
         var kinds: [Int] = []  // 0x10 pts, 0x20 idx pts, 0x40 lines, 0x80 polys
@@ -340,8 +341,8 @@ public final class Tile {
             var dx: Int, dy: Int
             if xSame { dx = br.read(xbits); if xNeg { dx = -dx } } else { dx = signed(xbits) }
             if ySame { dy = br.read(ybits); if yNeg { dy = -dy } } else { dy = signed(ybits) }
-            x += dx << shift
-            y += dy << shift
+            x = x &+ (dx << shift)
+            y = y &+ (dy << shift)
             pts.append(Int32(clamping: x)); pts.append(Int32(clamping: y))
         }
         return pts

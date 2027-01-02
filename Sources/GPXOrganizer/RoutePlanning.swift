@@ -200,7 +200,7 @@ final class StagesDraft: ObservableObject, Identifiable {
             var e = 0.0, base: Double?
             var lastKnown: Double?
             for i in 1..<points.count {
-                if let v = elevations[i] ?? lastKnown { lastKnown = v
+                if let v = (i < elevations.count ? elevations[i] : nil) ?? lastKnown { lastKnown = v
                     if base == nil { base = v }
                     if v - base! >= 4 { e += v - base!; base = v } else if base! - v >= 4 { base = v }
                 }
@@ -283,7 +283,7 @@ extension AppModel {
         if let dir = displayedFolder { p.directoryURL = URL(fileURLWithPath: dir) }
         p.nameFieldStringValue = d.name + ".gpx"
         p.prompt = L("Save")
-        guard p.runModal() == .OK, let url = p.url else { return }
+        guard p.runModal() == .OK, let url = gpxTarget(p) else { return }
         do { try text.writeKeepingMetadata(to: url) }
         catch { let a = NSAlert(); a.messageText = L("Saving failed"); a.informativeText = error.localizedDescription; a.runModal(); return }
         saveRouteDraft = nil

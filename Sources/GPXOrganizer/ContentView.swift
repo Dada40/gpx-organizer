@@ -84,6 +84,7 @@ struct ContentView: View {
         .sheet(item: $model.saveRouteDraft) { SaveRouteSheet(d: $0).environmentObject(model) }
         .sheet(item: $model.stagesDraft) { StagesSheet(d: $0).environmentObject(model) }
         .sheet(item: $model.elevationFix) { ElevationFixSheet(d: $0).environmentObject(model) }
+        .modifier(ThinHook())
         .onReceive(model.menuEvents(.fitAll)) { _ in model.fitAll() }
         .onReceive(model.menuEvents(.fitSelected)) { _ in model.fitForeground() }
         .onReceive(model.menuEvents(.reloadTree)) { _ in model.reloadTree() }
@@ -96,7 +97,7 @@ struct ContentView: View {
         .onReceive(model.menuEvents(.zoomOut)) { _ in model.zoomStep(0.5) }
         .onReceive(NotificationCenter.default.publisher(for: .markerSizeChanged)) { _ in model.viewRevision += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .mapsFolderChanged)) { _ in model.mapsFolderChanged() }
-        .onReceive(model.menuEvents(.editUndo)) { _ in model.edit?.undo(); model.updateProfileIfEditing() }
+        .onReceive(model.menuEvents(.editUndo)) { _ in if let w = model.wptEdit { w.undo() } else { model.edit?.undo(); model.updateProfileIfEditing() } }
         .onReceive(model.menuEvents(.editRedo)) { _ in model.edit?.redo(); model.updateProfileIfEditing() }
     }
 }
@@ -356,7 +357,7 @@ struct RouteButton: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         ToolButton("arrow.triangle.turn.up.right.diamond", L("Plan a route: hiking, jogging, mountain bike, touring bike, road bike, motorcycle, car (or right-click the map: Start Route Here)"),
-                   on: model.plan != nil) { model.plan != nil ? model.stopPlanning() : model.startPlanning() }
+                   on: model.plan != nil) { model.plan != nil ? model.closePlanning() : model.startPlanning() }
     }
 }
 
@@ -777,45 +778,17 @@ struct ProfileView: View {
         let showEle = chans.contains(.elevation)
         let primary = chans.first
         let leftCh = chans.first(where: { $0 != .elevation })
-        let pts = Array(p.dist.enumerated())
         let ticks: [Double] = [0, 0.25, 0.5, 0.75, 1]
         // optional coloring of one line by speed, gradient, heart rate … (same colors as on the map)
         let ct: ColorTrack? = model.colorTrack.flatMap { $0.path == model.foregroundPath && $0.bin.count == p.dist.count - 1 ? $0 : nil }
         let colorTarget: ProfileChannel? = ct == nil ? nil : (showEle ? .elevation : (ct!.mode.channel.flatMap { chans.contains($0) ? $0 : nil } ?? primary))
-        let cstep = max(1, p.dist.count / 700)
         let zonesOn = model.hrZones && p.hasHeartRate
         let barTop = 1.0, yTop = zonesOn ? 1.09 : 1.0         // the curves end at 1; the heart rate zone bar lies above them
+        let curve = { (c: ProfileChannel) in ProfileCurves.Curve(values: c.values(p), lo: ranges[c]!.lo, hi: ranges[c]!.hi, color: c.color) }
+        let curves = ProfileCurves(dist: p.dist, domain: domain(p), yTop: yTop, area: primary.map(curve), curves: chans.map(curve),
+                                   colored: ct.flatMap { t in colorTarget.flatMap { chans.firstIndex(of: $0) }.map { (curve: $0, track: t) } },
+                                   zones: zonesOn && p.hr.count == p.dist.count && p.dist.count > 1 ? zoneRuns(p) : [])
         Chart {
-            if let pr = primary, let r = ranges[pr] {
-                let v = pr.values(p)
-                ForEach(pts, id: \.offset) { i, d in
-                    AreaMark(x: .value("km", d / 1000), yStart: .value("min", 0.0), yEnd: .value(pr.unit, norm(pr, v[i], r)))
-                        .foregroundStyle(.linearGradient(colors: [pr.color.opacity(0.4), pr.color.opacity(0.04)], startPoint: .top, endPoint: .bottom))
-                }
-            }
-            ForEach(chans) { c in
-                let v = c.values(p), r = ranges[c]!
-                if let ct, colorTarget == c {
-                    ForEach(Array(stride(from: 0, to: p.dist.count - 1, by: cstep)), id: \.self) { i in
-                        let j = min(i + cstep, p.dist.count - 1)
-                        LineMark(x: .value("km", p.dist[i] / 1000), y: .value(c.unit, norm(c, v[i], r)), series: .value("s", "\(c.rawValue)c\(i)"))
-                            .foregroundStyle(ct.color(Int(ct.bin[i]))).lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round))
-                        LineMark(x: .value("km", p.dist[j] / 1000), y: .value(c.unit, norm(c, v[j], r)), series: .value("s", "\(c.rawValue)c\(i)"))
-                            .foregroundStyle(ct.color(Int(ct.bin[i]))).lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round))
-                    }
-                } else {
-                    ForEach(pts, id: \.offset) { i, d in
-                        LineMark(x: .value("km", d / 1000), y: .value(c.unit, norm(c, v[i], r)), series: .value("s", c.rawValue)).foregroundStyle(c.color)
-                    }
-                }
-            }
-            // heart rate zones: one continuous bar over the graph, in the colour of the zone of the heart rate at each place
-            if model.hrZones, p.hasHeartRate, p.hr.count == p.dist.count, p.dist.count > 1 {
-                ForEach(zoneRuns(p), id: \.0) { _, a, b, z in
-                    RectangleMark(xStart: .value("a", a / 1000), xEnd: .value("b", b / 1000), yStart: .value("lo", 1.0), yEnd: .value("hi", yTop))
-                        .foregroundStyle(HRZone.color(z))
-                }
-            }
             // the chosen range: the same stretch is yellow on the map. While a new one is dragged it is shown, otherwise the last chosen one
             // stays until a click in the graph (or another track) removes it, whatever is zoomed or moved in the graph or on the map.
             if let r = drag.range ?? model.profileHighlight {
@@ -855,6 +828,12 @@ struct ProfileView: View {
         .chartYScale(domain: 0...yTop)
         .chartXScale(domain: domain(p))
         .chartPlotStyle { $0.clipped() }
+        .chartBackground { proxy in                       // the curves lie behind the marked ranges
+            GeometryReader { geo in
+                let f = geo[proxy.plotAreaFrame]
+                curves.frame(width: f.width, height: f.height).offset(x: f.minX, y: f.minY)
+            }
+        }
         .chartYAxis {
             // elevation: scale and unit on the right; the first other curve: scale and unit on the left (the further curves are drawn to fit)
             if showEle, let r = ranges[.elevation] {
@@ -1160,25 +1139,7 @@ struct PointsPanel: View {
                 }.disabled(edit.selection.isEmpty)
             }
             .controlSize(.small)
-            ScrollViewReader { proxy in
-            List(edit.rows, selection: Binding(get: { edit.selection }, set: { edit.selection = $0 })) { r in
-                HStack(spacing: 8) {
-                    Text("\(r.n)").frame(width: 42, alignment: .trailing).monospacedDigit().foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(String(format: "%.5f, %.5f", r.lat, r.lon)).monospacedDigit()
-                        Text(String(format: "%.2f km", r.dist / 1000) + (r.ele.map { String(format: " · %.0f m", $0) } ?? ""))
-                            .font(.caption2).foregroundStyle(.secondary)
-                        if let leg = Self.legText(r) { Text(leg).font(.caption2).foregroundStyle(.secondary).monospacedDigit() }
-                    }
-                }
-                .tag(r.id)
-                .onTapGesture(count: 2) { model.center(on: r.lat, r.lon) }
-            }
-            .onDeleteCommand { edit.deleteSelected(); model.updateProfileIfEditing() }
-            .onChange(of: edit.selection) { _, sel in
-                if let first = edit.selectedRows.first, sel.count >= 1 { proxy.scrollTo(first.id) }
-            }
-            }
+            PointsTable(edit: edit, model: model).id(ObjectIdentifier(edit))
             Text("Double-click a point to center the map. ⇧-click selects several points on the map.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
@@ -1351,19 +1312,39 @@ struct ToolbarTweak: ViewModifier {
 }
 
 
+/// Asks about unsaved work before a window (tab) closes. Everything else goes to the delegate that SwiftUI has set.
+final class WindowCloseGuard: NSObject, NSWindowDelegate {
+    private weak var model: AppModel?
+    private weak var next: NSWindowDelegate?
+    init(model: AppModel, next: NSWindowDelegate?) { self.model = model; self.next = next }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let model, !model.confirmClose(quitting: false) { return false }
+        return next?.windowShouldClose?(sender) ?? true
+    }
+    override func responds(to sel: Selector!) -> Bool { super.responds(to: sel) || next?.responds(to: sel) == true }
+    override func forwardingTarget(for sel: Selector!) -> Any? { next?.responds(to: sel) == true ? next : super.forwardingTarget(for: sel) }
+}
+
 /// Tells the model which window (tab) it belongs to.
 struct WindowGrabber: NSViewRepresentable {
     let model: AppModel
-    final class Coordinator { var observer: NSObjectProtocol? }
+    final class Coordinator { var observer: NSObjectProtocol?; var closeGuard: WindowCloseGuard?; deinit { if let o = observer { NotificationCenter.default.removeObserver(o) } } }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ v: NSView, context: Context) {
+        let c = context.coordinator
         DispatchQueue.main.async {
             model.window = v.window
             AppModel.all.add(model)
-            if context.coordinator.observer == nil, let w = v.window {
+            guard let w = v.window else { return }
+            if w.delegate !== c.closeGuard || c.closeGuard == nil {
+                let g = WindowCloseGuard(model: model, next: w.delegate)
+                c.closeGuard = g; w.delegate = g
+            }
+            if c.observer == nil {
                 AppModel.lastActive = model
-                context.coordinator.observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak model] _ in
+                c.observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak model] _ in
                     AppModel.lastActive = model
                 }
             }

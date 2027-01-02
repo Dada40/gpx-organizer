@@ -12,7 +12,8 @@ public struct RoutingOptions {
     public var cobblestone: Float = 1
     public var markedRoute: Float = 1          // cycle routes for bikes, hiking routes for walkers and runners
     public init() {}
-    var maxWeight: Float { max(1, (classWeight + [roughSurface, cobblestone, markedRoute]).max() ?? 1) }
+    /// The most that all preferences together can favour a way (they are multiplied; a surface is either rough or cobbled).
+    var maxWeight: Float { max(1, classWeight.max() ?? 1) * max(1, roughSurface, cobblestone) * max(1, markedRoute) }
 }
 
 /// Finds routes in an `OSMGraph` (A* search). The cost of an edge is its length in metres times a factor that expresses
@@ -254,12 +255,12 @@ public final class OSMRouter {
 
     private static func minFactor(_ p: RouteProfile) -> Float {
         switch p {
-        case .hiking, .jogging: return 0.8
+        case .hiking: return 0.8 * 0.85            // a path that is part of a marked hiking route
+        case .jogging: return 0.7                  // (ferry)
         case .roadBike: return 0.85 * 0.7          // the credit for descents can take off up to 30 %
-        case .touringBike: return 0.8 * 0.7
-        case .mountainBike: return 0.7
-        case .car: return 0.35
-        case .motorcycle: return 0.3
+        case .touringBike: return 0.8 * 0.55 * 0.7 // a cycleway that is part of a cycle route, downhill
+        case .mountainBike: return 0.7 * 0.9
+        case .car, .motorcycle: return 0.45        // motorway
         }
     }
 
@@ -323,7 +324,8 @@ public final class OSMRouter {
         let ep = epoch
         let minF = OSMRouter.minFactor(profile, o)
         let tLat = t.lat, tLon = t.lon
-        let mx = 111_320.0 * cos(tLat * .pi / 180), my = 111_320.0
+        // (the estimate must never be too high, or the best way is missed: a degree of longitude is shortest at the end farther from the equator)
+        let mx = 111_320.0 * cos(min(89, max(abs(a.lat), abs(tLat)) + 0.1) * .pi / 180), my = 111_320.0
         @inline(__always) func h(_ n: Int) -> Float {
             let dy = (Double(g.nodeLat[n]) * 1e-7 - tLat) * my, dx = (Double(g.nodeLon[n]) * 1e-7 - tLon) * mx
             return Float((dx * dx + dy * dy).squareRoot()) * minF

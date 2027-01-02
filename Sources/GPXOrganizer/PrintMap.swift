@@ -26,9 +26,14 @@ extension AppModel {
         let pv = PrintMapView(frame: NSRect(origin: .zero, size: page), content: data)
         let map = selectedMap
         Task { @MainActor in
-            if let ts = selectedTileSource { await pv.loadTiles(ts) }
-            if let im = activeImagery { await pv.loadTiles(im) }
-            else if let m = map { pv.mapImage = await Task.detached { PrintMapView.renderGarmin(m, s, scale: CGFloat(k) * 200.0 / 72.0) }.value }
+            if let ts = data.tileSource { await pv.loadTiles(ts) }
+            if let im = data.imagery { await pv.loadTiles(im) }
+            if data.tileSource == nil, data.imagery == nil || data.imageryAlpha < 0.99, let m = map {       // also below half transparent aerial images
+                var flat = s.unrotated                                   // north-up, large enough for the turned map
+                flat.width = s.coverSize.width; flat.height = s.coverSize.height
+                let big = flat
+                pv.mapImage = await Task.detached { PrintMapView.renderGarmin(m, big, scale: CGFloat(k) * 200.0 / 72.0) }.value
+            }
             let op = NSPrintOperation(view: pv, printInfo: pi)
             op.jobTitle = L("GPX Organizer map")
             op.showsPrintPanel = true
@@ -71,12 +76,16 @@ final class PrintMapView: NSView {
     }
 
     private func tileRange(_ ts: TileSource) -> (z: Int, x0: Int, x1: Int, y0: Int, y1: Int)? {
-        let z = tileLevel(ts), n = Double(1 << z), s = c.state
-        let (wx0, wy0) = s.world(.zero), (wx1, wy1) = s.world(CGPoint(x: s.width, y: s.height))
-        let x0 = max(0, Int(floor(wx0 * n))), x1 = min(Int(n) - 1, Int(floor(wx1 * n)))
-        let y0 = max(0, Int(floor(wy0 * n))), y1 = min(Int(n) - 1, Int(floor(wy1 * n)))
-        guard x1 >= x0, y1 >= y0, (x1 - x0 + 1) * (y1 - y0 + 1) <= 600 else { return nil }
-        return (z, x0, x1, y0, y1)
+        let b = c.state.worldBoxOfView
+        var z = tileLevel(ts)
+        while true {
+            let n = Double(1 << z)
+            let x0 = max(0, Int(floor(b.x0 * n))), x1 = min(Int(n) - 1, Int(floor(b.x1 * n)))
+            let y0 = max(0, Int(floor(b.y0 * n))), y1 = min(Int(n) - 1, Int(floor(b.y1 * n)))
+            guard x1 >= x0, y1 >= y0 else { return nil }
+            if z == 0 || (x1 - x0 + 1) * (y1 - y0 + 1) <= 900 { return (z, x0, x1, y0, y1) }
+            z -= 1                                                       // too many tiles for one page: one level coarser
+        }
     }
 
     /// Requests every tile of the page and waits (at most ~15 s) until they are there.
@@ -85,7 +94,7 @@ final class PrintMapView: NSView {
         let cache = TileCache.shared
         func missing() -> Int {
             var n = 0
-            for ty in r.y0...r.y1 { for tx in r.x0...r.x1 where cache.cached(ts, r.z, tx, ty) == nil { n += 1 } }
+            for ty in r.y0...r.y1 { for tx in r.x0...r.x1 where cache.cached(ts, r.z, tx, ty) == nil && !cache.isAbsent(ts, r.z, tx, ty) { n += 1 } }
             return n
         }
         let start = Date()
@@ -109,13 +118,17 @@ final class PrintMapView: NSView {
         for ty in r.y0...r.y1 {
             for tx in r.x0...r.x1 {
                 let tl = s.screen(mx: Double(tx) / n, my: Double(ty) / n)
-                let rect = CGRect(x: tl.x - 0.3, y: tl.y - 0.3, width: size + 0.6, height: size + 0.6)
+                ctx.saveGState()                                 // the tile is drawn in its own (turned) frame: its top-left corner is the origin
+                defer { ctx.restoreGState() }
+                ctx.translateBy(x: tl.x, y: tl.y)
+                if s.rotation != 0 { ctx.rotate(by: CGFloat(s.rotation)) }
+                let rect = CGRect(x: -0.3, y: -0.3, width: size + 0.6, height: size + 0.6)
                 if let img = cache.cached(ts, r.z, tx, ty) { put(img, rect); continue }
                 for dz in 1...4 where r.z - dz >= 0 {          // a tile that did not arrive: a coarser one, scaled up
                     let px = tx >> dz, py = ty >> dz
                     if let img = cache.cached(ts, r.z - dz, px, py) {
                         let f = Double(1 << dz)
-                        let pr = CGRect(x: tl.x - Double(tx - (px << dz)) * size, y: tl.y - Double(ty - (py << dz)) * size, width: size * f, height: size * f)
+                        let pr = CGRect(x: -Double(tx - (px << dz)) * size, y: -Double(ty - (py << dz)) * size, width: size * f, height: size * f)
                         ctx.saveGState(); ctx.clip(to: rect); put(img, pr); ctx.restoreGState()
                         break
                     }
@@ -133,8 +146,8 @@ final class PrintMapView: NSView {
 
     private func path(_ f: GPXFile) -> CGPath? {
         let s = c.state
-        let (wx0, wy0) = s.world(CGPoint(x: -20, y: -20)), (wx1, wy1) = s.world(CGPoint(x: Double(s.width) + 20, y: Double(s.height) + 20))
-        guard f.maxX >= wx0, f.minX <= wx1, f.maxY >= wy0, f.minY <= wy1 else { return nil }
+        let b = s.worldBox(CGRect(x: -20, y: -20, width: Double(s.width) + 40, height: Double(s.height) + 40))
+        guard f.maxX >= b.x0, f.minX <= b.x1, f.maxY >= b.y0, f.minY <= b.y1 else { return nil }
         let p = CGMutablePath()
         for seg in f.lodSegments(step: 0.6 / s.worldSize) {
             var i = 0, started = false
@@ -156,7 +169,7 @@ final class PrintMapView: NSView {
             if f.isWaypointFile { drawWaypointMarkers(ctx, f, c.state, scale: 1); continue }
             guard let p = path(f) else { continue }
             let st = c.styles[f.id], col = st?.cgColor ?? f.color
-            ctx.setStrokeColor(col.copy(alpha: 0.78) ?? col); ctx.setLineWidth(CGFloat(st?.width ?? 3.2))
+            ctx.setStrokeColor(col.copy(alpha: 0.78) ?? col); ctx.setLineWidth(CGFloat(st?.width ?? 3.2) * TrackWidth.factor)
             ctx.addPath(p); ctx.strokePath()
         }
         for f in c.tracks where marked.contains(f.id) {
@@ -172,7 +185,7 @@ final class PrintMapView: NSView {
             }
             guard let p = path(f) else { continue }
             let st = c.styles[f.id]
-            let line = (CGFloat(st?.width ?? 3.2) + 2.6) * boost
+            let line = (CGFloat(st?.width ?? 3.2) * TrackWidth.factor + 2.6) * boost
             ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.95)); ctx.setLineWidth(line + 4.5)
             ctx.addPath(p); ctx.strokePath()
             ctx.setStrokeColor(st?.cgColor ?? f.color); ctx.setLineWidth(line)
@@ -239,9 +252,12 @@ final class PrintMapView: NSView {
         else if let ts = c.tileSource { drawTiles(ctx, ts) }
         else if let img = mapImage {
             ctx.saveGState()
-            ctx.translateBy(x: 0, y: CGFloat(c.state.height)); ctx.scaleBy(x: 1, y: -1)
+            let w = CGFloat(c.state.coverSize.width), h = CGFloat(c.state.coverSize.height)
+            ctx.translateBy(x: CGFloat(c.state.width) / 2, y: CGFloat(c.state.height) / 2)
+            if c.state.rotation != 0 { ctx.rotate(by: CGFloat(c.state.rotation)) }
+            ctx.scaleBy(x: 1, y: -1)
             ctx.interpolationQuality = .high
-            ctx.draw(img, in: CGRect(x: 0, y: 0, width: c.state.width, height: c.state.height))
+            ctx.draw(img, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
             ctx.restoreGState()
         }
         if let im = c.imagery {

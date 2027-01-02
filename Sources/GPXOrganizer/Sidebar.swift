@@ -84,7 +84,7 @@ private func findTable(in v: NSView, rows: Int) -> NSTableView? {
     return nil
 }
 
-/// ⌘A while the keyboard is neither in a text field nor in the file list selects all files of the list.
+/// ⌘A while the keyboard is neither in a text field nor in the file list (or the point list of the editor) selects all files of the list.
 enum FileKeys {
     private static var monitor: Any?
     static func install() {
@@ -92,6 +92,7 @@ enum FileKeys {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { e in
             if e.keyCode == 0, e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
                !(NSApp.keyWindow?.firstResponder is NSText), !(NSApp.keyWindow?.firstResponder is FileNSTableView),
+               !(NSApp.keyWindow?.firstResponder is PointsNSTableView),
                AppModel.keyModel() != nil, NSApp.keyWindow?.sheets.isEmpty ?? true {
                 NotificationCenter.default.post(name: .fileSelectAll, object: nil)
                 return nil

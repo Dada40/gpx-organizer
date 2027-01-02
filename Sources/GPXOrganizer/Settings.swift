@@ -125,9 +125,7 @@ final class TilesFolderSettings: ObservableObject {
     }
 
     private func apply(from old: URL, to new: URL) {
-        TileCache.shared.reconfigure()
-        path = TileCache.shared.root.path
-        isCustom = AppSettings.customTilesFolder != nil
+        // (the cache changes to the new folder after the tiles were moved: new tiles must not get there first)
         let fm = FileManager.default
         // only the map folders of the cache are moved, not whatever else the old folder holds
         let subs = ((try? fm.contentsOfDirectory(atPath: old.path)) ?? []).filter { !$0.hasPrefix(".") && TileCache.isTileFolder(old.appendingPathComponent($0)) }
@@ -137,14 +135,17 @@ final class TilesFolderSettings: ObservableObject {
             a.informativeText = L("The cache in the old folder can be moved to the new one, so it is not downloaded again. Otherwise the old tiles stay where they are.")
             a.addButton(withTitle: L("Move Tiles")); a.addButton(withTitle: L("Leave Them"))
             if a.runModal() == .alertFirstButtonReturn {
-                let dest = TileCache.shared.root
+                try? fm.createDirectory(at: new, withIntermediateDirectories: true)
                 for n in subs {
-                    let from = old.appendingPathComponent(n), to = dest.appendingPathComponent(n)
+                    let from = old.appendingPathComponent(n), to = new.appendingPathComponent(n)
                     if fm.fileExists(atPath: to.path) { continue }
                     try? fm.moveItem(at: from, to: to)
                 }
             }
         }
+        TileCache.shared.reconfigure()
+        path = TileCache.shared.root.path
+        isCustom = AppSettings.customTilesFolder != nil
         onChange?()
     }
 }
@@ -188,8 +189,8 @@ final class CacheSettings: ObservableObject {
     }
 
     func clear() {
-        TileCache.shared.clearAll()
-        refreshUsage()
+        usage = "…"
+        TileCache.shared.clearAll { [weak self] in self?.refreshUsage() }
     }
 }
 

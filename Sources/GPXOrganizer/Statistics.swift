@@ -3,7 +3,7 @@ import AppKit
 import Charts
 import BCCore
 
-// Statistics over all track files below the root folder, and a search for duplicate tracks.
+// Statistics over all track files below a folder (the one marked in the main window), and a search for duplicate tracks below the main folder.
 // The files are only read (except "Move to Trash", which asks first and can be undone in the Finder).
 
 // MARK: Data
@@ -28,30 +28,64 @@ struct TrackRecord: Codable, Identifiable {
 
 @MainActor
 final class StatsStore: ObservableObject {
-    static let shared = StatsStore()
+    static let tracks = StatsStore(marked: true)          // statistics: the folder marked in the main window
+    static let duplicates = StatsStore(marked: false)     // duplicates: the whole main folder, as the copies usually lie in different folders
     @Published private(set) var records: [TrackRecord] = []
     @Published var status = ""
     @Published var root: URL?
-    var customRoot: URL?          // chosen in the statistics windows; otherwise the main folder is used
+    private var customRoot: URL?          // chosen in the window
+    private let marked: Bool
     private var running = false
     private var pendingRoot: URL?
 
+    private init(marked: Bool) { self.marked = marked }
+
+    /// The folder to begin with.
+    private var startRoot: URL {
+        let main = AppModel.keyModel()?.rootURL ?? UserDefaults.standard.string(forKey: "rootPath").map { URL(fileURLWithPath: $0) } ?? AppSettings.defaultRouteFolder
+        guard marked else { return main }
+        // right after the start the folder tree may not have been read yet: then it is the folder of the last run
+        guard let f = AppModel.keyModel()?.displayedFolder ?? UserDefaults.standard.string(forKey: "lastFolder"),
+              f == main.path || Self.isInside(f, main.path), Self.exists(f) else { return main }
+        return URL(fileURLWithPath: f)
+    }
+
+    /// The window is opened (or asked for again in the menu): the statistics begin with the folder that is marked now.
+    func open() {
+        if marked { customRoot = nil }
+        refresh(root: customRoot ?? startRoot)
+    }
+
+    func choose(_ u: URL) { customRoot = u; refresh(root: u) }
+
+    /// Reads the folder shown again.
+    func reload() {
+        if let c = customRoot { refresh(root: c) }
+        else if marked, let r = root, Self.exists(r.path) { refresh(root: r) }
+        else { refresh(root: startRoot) }
+    }
+
+    private static func exists(_ path: String) -> Bool {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
+    }
+
+    nonisolated static func isInside(_ path: String, _ folder: String) -> Bool { path.hasPrefix(folder == "/" ? "/" : folder + "/") }
+
     private nonisolated static var cacheURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("GPXOrganizer/TrackStats2.json")
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("GPXOrganizer/TrackStats4.json")
     }
 
     /// Reads (or updates) the statistics of all tracks below `root`; unchanged files come from the cache.
     func refresh(root newRoot: URL) {
-        guard !running else { if newRoot != root { pendingRoot = newRoot }; return }
+        guard !running else { pendingRoot = newRoot.path != root?.path ? newRoot : nil; return }
+        if newRoot.path != root?.path { records = records.filter { Self.isInside($0.path, newRoot.path) } }        // never the tracks of another folder under this name
         root = newRoot
         running = true
         status = L("Looking for tracks …")
         let rootPath = newRoot.path
         Task.detached(priority: .userInitiated) {
-            var known: [String: TrackRecord] = [:]
-            if let d = try? Data(contentsOf: Self.cacheURL), let r = try? JSONDecoder().decode([TrackRecord].self, from: d) {
-                known = Dictionary(r.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-            }
+            let known = Dictionary(Self.cached().map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
             var files: [(URL, Double, Int64)] = []
             if let en = FileManager.default.enumerator(at: URL(fileURLWithPath: rootPath), includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
                                                        options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
@@ -77,9 +111,10 @@ final class StatsStore: ObservableObject {
                 await MainActor.run { self.status = L("Reading tracks … %@ of %@", "\(from)", "\(total)") }
             }
             let list = (0..<files.count).compactMap { slots[$0] }
-            if let d = try? JSONEncoder().encode(list) {
-                try? FileManager.default.createDirectory(at: Self.cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? d.write(to: Self.cacheURL, options: .atomic)
+            // what is known about the tracks outside of this folder stays
+            let found = Set(files.map(\.0.path))
+            if !todo.isEmpty || known.keys.contains(where: { Self.isInside($0, rootPath) && !found.contains($0) }) {
+                Self.updateCache { $0.filter { !Self.isInside($0.path, rootPath) && !found.contains($0.path) } + list }
             }
             await MainActor.run { self.records = list; self.status = ""; self.running = false
                 if let r = self.pendingRoot { self.pendingRoot = nil; self.refresh(root: r) } }
@@ -88,7 +123,22 @@ final class StatsStore: ObservableObject {
 
     func remove(paths: Set<String>) {
         records.removeAll { paths.contains($0.path) }
-        if let d = try? JSONEncoder().encode(records) { try? d.write(to: Self.cacheURL, options: .atomic) }
+        Self.updateCache { $0.filter { !paths.contains($0.path) } }
+    }
+
+    private nonisolated static let cacheLock = NSLock()          // both windows may read at the same time
+    private nonisolated static func cached() -> [TrackRecord] {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        return readCache()
+    }
+    private nonisolated static func readCache() -> [TrackRecord] {
+        (try? Data(contentsOf: cacheURL)).flatMap { try? JSONDecoder().decode([TrackRecord].self, from: $0) } ?? []
+    }
+    private nonisolated static func updateCache(_ change: ([TrackRecord]) -> [TrackRecord]) {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        guard let d = try? JSONEncoder().encode(change(readCache())) else { return }
+        try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? d.write(to: cacheURL, options: .atomic)
     }
 
     private final class Slots: @unchecked Sendable {
@@ -101,25 +151,9 @@ final class StatsStore: ObservableObject {
 
     nonisolated private static func compute(_ url: URL, mtime: Double, size: Int64) -> TrackRecord? {
         guard let f = GPXFile.load(url), let first = f.segments.first(where: { $0.count >= 4 }), let last = f.segments.last(where: { $0.count >= 4 }) else { return nil }
-        var date = mtime
-        if url.pathExtension.lowercased() == "gpx", let t = firstTime(url) { date = t }
+        let date = f.startTime ?? mtime                  // the time of the first track point, in every file format
         return TrackRecord(path: url.path, mtime: mtime, size: size, distance: f.distance, ascent: f.ascent, seconds: f.movingSeconds, date: date,
                            hasTime: f.hasTime, pts: f.pointTotal, sx: first[0], sy: first[1], ex: last[last.count - 2], ey: last[last.count - 1])
-    }
-
-    nonisolated private static let timeRe = try! NSRegularExpression(pattern: "<time>\\s*([^<\\s]+)\\s*</time>")
-    /// Time of the first track point (not the time in the file header, which is the time of the export).
-    nonisolated private static func firstTime(_ url: URL) -> Double? {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
-        let data = (try? h.read(upToCount: 131_072)) ?? Data()
-        try? h.close()
-        let s = String(decoding: data, as: UTF8.self)
-        guard let p = s.range(of: "<trkpt") else { return nil }
-        let rest = String(s[p.lowerBound...])
-        guard let m = timeRe.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)), let r = Range(m.range(at: 1), in: rest) else { return nil }
-        let t = String(rest[r])
-        let a = ISO8601DateFormatter(); a.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return (a.date(from: t) ?? ISO8601DateFormatter().date(from: t))?.timeIntervalSince1970
     }
 }
 
@@ -146,7 +180,7 @@ final class StatsUI: ObservableObject {
 
 /// The two windows share this frame: a title bar with refresh button and the reading progress.
 struct StatsWindow<Content: View>: View {
-    @ObservedObject var store = StatsStore.shared
+    @ObservedObject var store: StatsStore
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) {
@@ -155,14 +189,14 @@ struct StatsWindow<Content: View>: View {
                     .help("Choose the folder to analyze (including its sub-folders)")
                 Spacer()
                 if !store.status.isEmpty { ProgressView().controlSize(.small); Text(store.status).font(.caption).foregroundStyle(.secondary) }
-                Button("Refresh") { reload() }
+                Button("Refresh") { store.reload() }
             }
             .padding(10)
             Divider()
             content
         }
         .frame(minWidth: 820, minHeight: 520)
-        .onAppear { reload() }
+        .onAppear { store.open() }
     }
 
     private func chooseFolder() {
@@ -171,26 +205,19 @@ struct StatsWindow<Content: View>: View {
         p.directoryURL = store.root; p.prompt = L("Choose")
         p.message = L("Folder to analyze (including its sub-folders)")
         guard p.runRemembering() == .OK, let u = p.url else { return }
-        store.customRoot = u
-        store.refresh(root: u)
-    }
-
-    private func reload() {
-        if let c = store.customRoot { store.refresh(root: c); return }
-        let root = AppModel.keyModel()?.rootURL ?? UserDefaults.standard.string(forKey: "rootPath").map { URL(fileURLWithPath: $0) } ?? AppSettings.defaultRouteFolder
-        store.refresh(root: root)
+        store.choose(u)
     }
 }
 
 struct StatisticsView: View {
-    @ObservedObject var store = StatsStore.shared
+    @ObservedObject var store = StatsStore.tracks
     @StateObject private var ui = StatsUI()
-    var body: some View { StatsWindow { OverviewView(store: store, ui: ui) } }
+    var body: some View { StatsWindow(store: store) { OverviewView(store: store, ui: ui) } }
 }
 
 struct DuplicatesWindow: View {
-    @ObservedObject var store = StatsStore.shared
-    var body: some View { StatsWindow { DuplicatesView(store: store) } }
+    @ObservedObject var store = StatsStore.duplicates
+    var body: some View { StatsWindow(store: store) { DuplicatesView(store: store) } }
 }
 
 struct OverviewView: View {
@@ -272,6 +299,7 @@ struct OverviewView: View {
             }
         }
         .padding(10)
+        .onChange(of: years) { y in if ui.year != 0, !y.isEmpty, !y.contains(ui.year) { ui.year = 0 } }          // another folder without tracks of this year
     }
 
     private func summary(_ list: [StatRow]) -> String {
@@ -447,6 +475,10 @@ struct DuplicatesView: View {
 
     private func trash(_ list: [TrackRecord]) {
         guard !list.isEmpty else { return }
+        if let e = AppModel.allModels.allObjects.compactMap({ $0.openForEditing(list.map(\.path)) }).first {
+            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\((e as NSString).lastPathComponent)")
+            a.informativeText = L("Finish editing first (Esc), then you can delete the file."); a.runModal(); return
+        }
         let a = NSAlert()
         a.messageText = list.count == 1 ? L("Move “%@” to the Trash?", "\(list[0].name)") : L("Move %@ files to the Trash?", "\(list.count)")
         a.informativeText = L("The files go to the Trash and can be put back from there.\n\n") + list.prefix(6).map { "• " + ($0.path as NSString).lastPathComponent }.joined(separator: "\n")

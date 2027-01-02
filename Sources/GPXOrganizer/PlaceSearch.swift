@@ -38,7 +38,7 @@ final class PlaceSearch: ObservableObject {
         task?.cancel()
         busy = true; message = ""; results = []
         task = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }              // (a newer search may be running already)
             var c = URLComponents(string: "https://nominatim.openstreetmap.org/search")!
             c.queryItems = [URLQueryItem(name: "q", value: q), URLQueryItem(name: "format", value: "jsonv2"), URLQueryItem(name: "limit", value: "15"),
                             URLQueryItem(name: "accept-language", value: Locale.preferredLanguages.prefix(2).joined(separator: ","))]

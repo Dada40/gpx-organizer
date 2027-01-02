@@ -21,7 +21,8 @@ extension AppModel {
         let p = NSSavePanel()
         p.nameFieldStringValue = "\(base).\(format.ext)"
         p.prompt = L("Export")
-        guard p.runModal() == .OK, let url = p.url else { return }
+        guard p.runModal() == .OK, var url = p.url else { return }
+        if url.pathExtension.isEmpty { url.appendPathExtension(format.ext) }
         let text: String
         switch format {
         case .gpxTrack: text = doc.gpxAsTrack()
@@ -34,7 +35,9 @@ extension AppModel {
     }
 
     func center(on lat: Double, _ lon: Double) {
-        view.mx = Merc.x(lon: lon); view.my = Merc.y(lat: lat)
+        var v = view
+        v.mx = Merc.x(lon: lon); v.my = Merc.y(lat: lat)
+        view = v
         viewRevision += 1
     }
 }

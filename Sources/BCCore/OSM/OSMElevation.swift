@@ -56,6 +56,7 @@ public final class DEMGrid {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 15; cfg.timeoutIntervalForResource = 30
         let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
         let giveUp = max(2, (w * h) / 20)
         data.withUnsafeMutableBufferPointer { buf in
             let out = buf.baseAddress!
@@ -85,6 +86,7 @@ public final class DEMGrid {
                         for xx in 0..<256 {
                             let p = (yy * 256 + xx) * 4
                             let v = Double(pixels[p]) * 256 + Double(pixels[p + 1]) + Double(pixels[p + 2]) / 256 - 32768
+                            if v < -12_000 { continue }                       // no height known here
                             out[(oy + yy) * stride + ox + xx] = Int16(max(-1000, min(9000, v.rounded())))
                         }
                     }
@@ -181,7 +183,8 @@ extension OSMGraph {
         var bits = [UInt8](repeating: 0, count: (w * h + 7) / 8)
         let la0 = Int32(b.minLat * 1e7), lo0 = Int32(b.minLon * 1e7), step = cell * 1e7
         for i in 0..<nodeLat.count {
-            let y = Int(Double(nodeLat[i] - la0) / step), x = Int(Double(nodeLon[i] - lo0) / step)
+            // (as 64 bit: a region on both sides of the 180° meridian is wider than 32 bits can hold)
+            let y = Int(Double(Int64(nodeLat[i]) - Int64(la0)) / step), x = Int(Double(Int64(nodeLon[i]) - Int64(lo0)) / step)
             if x >= 0, y >= 0, x < w, y < h { let k = y * w + x; bits[k >> 3] |= 1 << UInt8(k & 7) }
         }
         return (w, h, Data(bits))

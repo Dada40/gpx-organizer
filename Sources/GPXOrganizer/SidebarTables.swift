@@ -352,8 +352,8 @@ final class FileTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         if ids.count == 1, let id = ids.first {
             model.setMultiSelected([])
             if NSApp.currentEvent?.type == .keyDown { model.select(id) } else { model.rowClicked(id) }
-        } else if ids.count > 1 {
-            model.setMultiSelected(ids)
+        } else {
+            model.setMultiSelected(ids)               // (also when nothing is marked any more)
         }
     }
 
@@ -417,6 +417,7 @@ final class FileTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         m.addItem(TableMenuItem(ids.count > 1 ? L("Send %@ Files to Garmin Device …", "\(ids.count)") : L("Send to Garmin Device …")) { [model] in model.sendToGarmin(ids) })
         m.addItem(TableMenuItem(ids.count > 1 ? L("Replace Elevation Data of %@ Files …", "\(ids.count)") : L("Replace Elevation Data …"),
                                   enabled: ids.contains { $0.lowercased().hasSuffix(".gpx") }) { [model] in model.startElevationFix(ids) })
+        m.addItem(TableMenuItem(ids.count > 1 ? L("Thin Out %@ Tracks …", "\(ids.count)") : L("Thin Out Track …"), enabled: model.canThin(ids)) { [model] in model.startThinning(ids) })
         return m
     }
 
@@ -727,12 +728,11 @@ final class FolderOutlineController: NSObject, NSOutlineViewDataSource, NSOutlin
     func menu(forRow row: Int) -> NSMenu? {
         guard let o = outline, let node = o.item(atRow: row) as? FolderNode else { return nil }
         let isRoot = node === tree
-        let m = NSMenu()
+        let m = NSMenu(); m.autoenablesItems = false
         m.addItem(TableMenuItem(L("New Folder …")) { [model] in model.newFolder(in: node.url) })
-        if !isRoot {
-            m.addItem(TableMenuItem(L("Rename …")) { [model] in model.beginRename(node.id) })
-            m.addItem(TableMenuItem(L("Delete …")) { [model] in model.trashFolder(node.url) })
-        }
+        // (the folder at the top is the one the program works in: it is neither renamed nor deleted here)
+        m.addItem(TableMenuItem(L("Rename Folder …"), enabled: !isRoot) { [model] in model.beginRename(node.id) })
+        m.addItem(TableMenuItem(L("Delete Folder …"), enabled: !isRoot) { [model] in model.trashFolder(node.url) })
         m.addItem(.separator())
         styleMenuItems(model: model, ids: (node.children ?? []).filter { !$0.isFolder }.map { $0.id }).forEach { m.addItem($0) }
         return m

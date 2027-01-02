@@ -47,9 +47,9 @@ L’idée la plus importante : **vos dossiers sont la base de données.** Ce que
 - **Déplacer un fichier vers un autre dossier :** faites-le glisser sur un dossier de l’arborescence. Maintenez la souris une seconde sur un dossier fermé et il s’ouvre, ce qui vous permet d’atteindre les sous-dossiers. Le dossier d’où vous glissez reste à l’écran, vous pouvez donc continuer à déplacer d’autres fichiers.
 - **Copier un fichier au lieu de le déplacer :** maintenez la touche <kbd>⌥</kbd> (Option) pendant le glissement. Le pointeur affiche un **+**.
 - **Déplacer ou copier des dossiers :** de la même façon, faites glisser un dossier sur un autre dossier.
-- **Renommer :** cliquez une seconde fois (lentement) sur un fichier ou dossier sélectionné, ou appuyez sur <kbd>Retour</kbd>, puis saisissez le nouveau nom. Ou clic droit → *Renommer …*.
+- **Renommer :** cliquez une seconde fois (lentement) sur un fichier ou dossier sélectionné, ou appuyez sur <kbd>Retour</kbd>, puis saisissez le nouveau nom. Ou clic droit → *Renommer …* (pour un dossier : *Renommer le dossier …*).
 - **Nouveau dossier :** clic droit sur un dossier → *Nouveau dossier …*.
-- **Supprimer :** clic droit → *Supprimer …*. Les fichiers et dossiers vont seulement dans la **corbeille**, vous pouvez donc toujours les récupérer.
+- **Supprimer :** clic droit → *Supprimer …* (pour un dossier : *Supprimer le dossier …*). Les fichiers et dossiers vont seulement dans la **corbeille**, vous pouvez donc toujours les récupérer.
 - **Fusionner des traces :** sélectionnez plusieurs fichiers, clic droit → *Fusionner … fichiers …*. Un nouveau fichier est créé ; les originaux restent.
 - **Trier :** le menu au-dessus de la liste des fichiers trie par nom, groupe d’icônes, type ou date. *Inverser l’ordre* retourne n’importe lequel de ces tris.
 - **Rechercher :** saisissez dans le champ de recherche au-dessus de la liste. Le programme cherche dans le dossier affiché (et ses sous-dossiers si **Afficher les traces des sous-dossiers** est activé) : noms de fichiers, noms de dossiers, types de trace et noms contenus dans les fichiers. Videz le champ pour revenir.
@@ -77,6 +77,10 @@ L’idée la plus importante : **vos dossiers sont la base de données.** Ce que
 
 Les traces de montres (fichiers FIT) ne sont jamais modifiées elles-mêmes : quand vous en modifiez une, le résultat est enregistré dans un nouveau fichier GPX à côté.
 
+**Trop de points ?** Les traces enregistrées comptent souvent des milliers de points, la plupart sur des tronçons droits. Faites un clic droit sur une trace (dans la liste ou sur la carte) et choisissez **Alléger la trace …** : les points inutiles sont supprimés, les angles et les bifurcations restent exactement à leur place. Vous choisissez l’écart maximal entre la nouvelle trace et l’ancienne (3 m est une bonne valeur) et voyez aussitôt combien de points il reste. L’original est d’abord placé dans la corbeille.
+
+**Un film calme :** dans une vidéo 3D, la figurine parcourt plusieurs kilomètres en quelques secondes, chaque petit virage devient donc une secousse. Choisissez **Alléger la trace …** et activez **Lisser le mouvement (pour les films)** : la trace devient une ligne douce, sans zigzags. *Moyenne sur* règle l’intensité : 1 km convient à la durée proposée, prenez moins pour un film lent et plus pour un film très rapide. La ligne lissée ne suit plus exactement la route, elle est donc enregistrée dans un nouveau fichier à côté de votre enregistrement. Exportez la vidéo à partir de ce fichier.
+
 ## Repères (points de passage)
 
 Clic droit sur la carte → *Nouveau repère* (ou clic avec <kbd>⌘</kbd>). Donnez-lui un nom, une description, une icône et une couleur. Vous décidez s’il va dans un nouveau fichier ou dans un fichier existant. Les repères peuvent être déplacés par glisser-déposer ; double-cliquez sur l’un d’eux pour le modifier.
@@ -103,7 +107,7 @@ Avec les cartes Garmin, l’itinéraire est calculé sur votre ordinateur ; avec
 Connectez l’appareil avec un **câble de données USB** (un câble de charge seule ne fonctionne pas). Utilisez ensuite **Fichier → Se connecter à Garmin …** ou le bouton câble à gauche de la barre d’outils. La fenêtre comporte deux onglets.
 
 **Importer depuis l’appareil** – ramener vos sorties sur l’ordinateur
-- Vous voyez toutes les activités de l’appareil. Celles qui ne sont pas encore dans vos dossiers sont marquées. Choisissez celles que vous voulez et cliquez sur **Télécharger**. Elles vont dans le dossier *Garmin* de votre dossier principal.
+- Vous voyez toutes les activités de l’appareil avec leur date et leur longueur. Pour les activités qui ne sont pas encore sur votre disque, la longueur apparaît peu à peu, car elle est lue sur l’appareil. Celles qui ne sont pas encore dans vos dossiers sont marquées. Choisissez celles que vous voulez et cliquez sur **Télécharger**. Elles vont dans le dossier *Garmin* de votre dossier principal. Vous pouvez renommer ces fichiers ou les déplacer dans d’autres dossiers de votre dossier principal : le programme les reconnaît toujours. **en GPX** signifie que vous avez la sortie sous forme de fichier GPX, mais pas le fichier original de la montre.
 - Rien n’est modifié ni supprimé sur l’appareil.
 
 **Envoyer vers l’appareil** – emporter des itinéraires et des traces
@@ -113,12 +117,12 @@ Connectez l’appareil avec un **câble de données USB** (un câble de charge s
 
 Si l’appareil n’est pas trouvé : vérifiez le câble, réveillez l’appareil, sur un compteur vélo choisissez le mode USB *Garmin* / *Stockage de masse* s’il le demande, et quittez les programmes comme Garmin Express qui l’utilisent peut-être.
 
-La connexion à une montre demande parfois un peu de temps et plusieurs essais (*Chercher à nouveau*). Avant de vous connecter, quittez tous les autres programmes qui accèdent à l’appareil et qui peuvent même démarrer tout seuls au branchement, par exemple Android File Transfer ou Garmin Express.
+Après le branchement, une montre met environ 45 secondes à passer d’elle-même en mode transfert de fichiers ; la fenêtre l’indique, attend et se connecte toute seule. Un seul programme à la fois peut utiliser une montre. Si un autre l’occupe (par exemple Garmin Express, Garmin BaseCamp ou un programme pour appareils MTP), la fenêtre indique son nom et propose de le quitter ; la connexion se fait ensuite toute seule. Les programmes qui démarrent tout seuls au branchement d’une montre ne gênent pas si la fenêtre est déjà ouverte.
 
 ## Komoot
 
 **Fichier → Se connecter à Komoot …** comporte deux onglets.
-- **Importer :** affiche vos tours Komoot. Ceux qui ne sont pas encore sur votre ordinateur sont marqués ; choisissez une année ou prenez tout, puis téléchargez-les dans le dossier *Komoot*.
+- **Importer :** affiche vos tours Komoot. Ceux qui ne sont pas encore sur votre ordinateur sont marqués ; choisissez une année ou prenez tout, puis téléchargez-les dans le dossier *Komoot*. Les tours que vous avez ensuite renommés, déplacés ou modifiés restent reconnus.
 - **Exporter :** envoie une trace sélectionnée vers Komoot comme nouveau tour.
 
 Vous vous connectez avec votre adresse e-mail et votre mot de passe Komoot ; ils ne sont conservés que dans le trousseau macOS. Le programme ne modifie ni ne supprime jamais rien de ce qui existe déjà chez Komoot. Komoot ne propose pas officiellement cette connexion, elle peut donc cesser de fonctionner un jour.
@@ -126,8 +130,8 @@ Vous vous connectez avec votre adresse e-mail et votre mot de passe Komoot ; ils
 ## Statistiques et doublons
 
 Le menu **Statistiques** propose deux aides :
-- **Statistiques des traces …** montre combien de traces vous avez, la distance, le dénivelé positif et la durée, par dossier, par année ou par mois, avec un diagramme en barres.
-- **Rechercher les traces en double …** trouve les fichiers qui contiennent deux fois le même enregistrement. Cliquez sur un nom pour le voir dans la fenêtre principale, puis placez les copies superflues dans la corbeille. La trace proposée à conserver est marquée d’une étoile.
+- **Statistiques des traces …** montre combien de traces vous avez, la distance, le dénivelé positif et la durée, par dossier, par année ou par mois, avec un diagramme en barres. Sont comptées les traces du dossier sélectionné dans l’arborescence, avec ses sous-dossiers. Pour un autre dossier, sélectionnez-le et choisissez de nouveau la commande, ou cliquez sur le bouton du dossier en haut à gauche de la fenêtre.
+- **Rechercher les traces en double …** trouve dans tous vos dossiers les fichiers qui contiennent deux fois le même enregistrement. Cliquez sur un nom pour le voir dans la fenêtre principale, puis placez les copies superflues dans la corbeille. La trace proposée à conserver est marquée d’une étoile.
 
 ## Plusieurs fenêtres
 

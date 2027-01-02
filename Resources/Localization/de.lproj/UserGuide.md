@@ -47,9 +47,9 @@ Der wichtigste Gedanke: **Deine Ordner sind die Datenbank.** Was du in der linke
 - **Eine Datei in einen anderen Ordner verschieben:** Ziehe sie auf einen Ordner im Ordnerbaum. Halte die Maus eine Sekunde auf einem geschlossenen Ordner, dann öffnet er sich, und du erreichst Unterordner. Der Ordner, aus dem du ziehst, bleibt auf dem Bildschirm, sodass du weitere Dateien verschieben kannst.
 - **Eine Datei kopieren statt verschieben:** Halte beim Ziehen die Taste <kbd>⌥</kbd> (Wahltaste). Der Zeiger zeigt ein **+**.
 - **Ordner verschieben oder kopieren:** Genauso, ziehe einen Ordner auf einen anderen Ordner.
-- **Umbenennen:** Klicke eine markierte Datei oder einen markierten Ordner ein zweites Mal an (langsam) oder drücke <kbd>Return</kbd> und tippe den neuen Namen. Oder Rechtsklick → *Umbenennen …*.
+- **Umbenennen:** Klicke eine markierte Datei oder einen markierten Ordner ein zweites Mal an (langsam) oder drücke <kbd>Return</kbd> und tippe den neuen Namen. Oder Rechtsklick → *Umbenennen …* (bei einem Ordner: *Ordner umbenennen …*).
 - **Neuer Ordner:** Rechtsklick auf einen Ordner → *Neuer Ordner …*.
-- **Löschen:** Rechtsklick → *Löschen …*. Dateien und Ordner kommen nur in den **Papierkorb**, du kannst sie also jederzeit zurückholen.
+- **Löschen:** Rechtsklick → *Löschen …* (bei einem Ordner: *Ordner löschen …*). Dateien und Ordner kommen nur in den **Papierkorb**, du kannst sie also jederzeit zurückholen.
 - **Tracks zusammenfügen:** Wähle mehrere Dateien, Rechtsklick → *… Dateien zusammenfügen …*. Es entsteht eine neue Datei; die Originale bleiben.
 - **Sortieren:** Das Menü über der Dateiliste sortiert nach Name, Symbolgruppe, Typ oder Datum. *Reihenfolge umkehren* dreht jede Sortierung um.
 - **Suchen:** Tippe in das Suchfeld über der Liste. Das Programm durchsucht den angezeigten Ordner (und seine Unterordner, wenn **Tracks der Unterordner anzeigen** eingeschaltet ist): Dateinamen, Ordnernamen, Tracktypen und die Namen innerhalb der Dateien. Leere das Feld, um zurückzukehren.
@@ -77,6 +77,10 @@ Der wichtigste Gedanke: **Deine Ordner sind die Datenbank.** Was du in der linke
 
 Tracks von Uhren (FIT-Dateien) werden selbst nie verändert: Wenn du einen bearbeitest, wird das Ergebnis als neue GPX-Datei daneben gesichert.
 
+**Sehr viele Punkte?** Aufgezeichnete Tracks haben oft tausende Punkte, die meisten davon auf geraden Strecken. Klicke mit der rechten Maustaste auf einen Track (in der Liste oder auf der Karte) und wähle **Track verdünnen …**: Nicht benötigte Punkte werden entfernt, Ecken und Abzweigungen bleiben genau, wo sie sind. Du legst fest, wie weit der neue Track höchstens vom alten abweichen darf (3 m ist ein guter Wert), und siehst sofort, wie viele Punkte übrig bleiben. Das Original kommt zuerst in den Papierkorb.
+
+**Ein ruhiger Film:** In einem 3D-Video fährt die Figur in wenigen Sekunden mehrere Kilometer, jede kleine Kurve wird so zu einem Ruck. Wähle **Track verdünnen …** und schalte **Bewegung glätten (für Filme)** ein: Aus dem Track wird eine weiche Linie ohne Gezappel. *Mitteln über* bestimmt, wie stark: 1 km passt zur vorgeschlagenen Routendauer, für einen langsamen Film nimm weniger, für einen sehr schnellen mehr. Die geglättete Linie liegt nicht mehr genau auf der Straße, deshalb wird sie als neue Datei neben deiner Aufzeichnung gesichert. Exportiere das Video aus dieser Datei.
+
 ## Marker (Wegpunkte)
 
 Rechtsklick auf die Karte → *Neuer Marker* (oder <kbd>⌘</kbd>-Klick). Gib ihm einen Namen, eine Beschreibung, ein Symbol und eine Farbe. Du entscheidest, ob er in eine neue Datei oder in eine schon vorhandene Datei kommt. Marker lassen sich durch Ziehen verschieben; ein Doppelklick bearbeitet sie.
@@ -103,7 +107,7 @@ Mit Garmin-Karten wird die Route auf deinem Computer berechnet; bei Online-Karte
 Verbinde das Gerät mit einem **USB-Datenkabel** (ein reines Ladekabel funktioniert nicht). Benutze dann **Ablage → Mit Garmin verbinden …** oder den Kabel-Knopf links in der Symbolleiste. Das Fenster hat zwei Reiter.
 
 **Vom Gerät importieren** – deine Fahrten auf den Computer holen
-- Du siehst alle Aktivitäten auf dem Gerät. Die, die noch nicht in deinen Ordnern liegen, sind markiert. Wähle die gewünschten und klicke auf **Laden**. Sie kommen in den Ordner *Garmin* in deinem Hauptordner.
+- Du siehst alle Aktivitäten auf dem Gerät mit Datum und Länge. Bei Aktivitäten, die noch nicht auf deiner Festplatte liegen, erscheint die Länge nach und nach, denn sie wird vom Gerät gelesen. Die, die noch nicht in deinen Ordnern liegen, sind markiert. Wähle die gewünschten und klicke auf **Laden**. Sie kommen in den Ordner *Garmin* in deinem Hauptordner. Du kannst diese Dateien umbenennen oder in andere Ordner innerhalb deines Hauptordners verschieben, das Programm erkennt sie trotzdem. **als GPX** heißt, dass du die Fahrt als GPX-Datei hast, aber nicht als Originaldatei der Uhr.
 - Auf dem Gerät wird nichts verändert oder gelöscht.
 
 **An Gerät senden** – Routen und Tracks mitnehmen
@@ -113,12 +117,12 @@ Verbinde das Gerät mit einem **USB-Datenkabel** (ein reines Ladekabel funktioni
 
 Wird das Gerät nicht gefunden: Prüfe das Kabel, wecke das Gerät auf, wähle bei einem Fahrradcomputer den USB-Modus *Garmin* / *Massenspeicher*, falls er danach fragt, und beende Programme wie Garmin Express, die es eventuell benutzen.
 
-Die Verbindung zu einer Uhr braucht manchmal etwas Zeit und mehrere Versuche (*Erneut suchen*). Beende vor dem Verbinden alle anderen Programme, die auf das Gerät zugreifen und eventuell sogar von selbst starten, wenn es angeschlossen wird, zum Beispiel Android File Transfer oder Garmin Express.
+Nach dem Anstecken braucht eine Uhr etwa 45 Sekunden, bis sie von selbst auf Dateiübertragung umschaltet; das Fenster zeigt das an, wartet und verbindet sich dann selbst. Immer nur ein Programm kann eine Uhr benutzen. Hat ein anderes sie belegt (zum Beispiel Garmin Express, Garmin BaseCamp oder ein Programm für MTP-Geräte), nennt das Fenster es beim Namen und bietet an, es zu beenden; danach wird die Verbindung von selbst hergestellt. Programme, die beim Anstecken einer Uhr von selbst starten, stören nicht, wenn das Fenster schon offen ist.
 
 ## Komoot
 
 **Ablage → Mit Komoot verbinden …** hat zwei Reiter.
-- **Importieren:** zeigt deine Komoot-Touren. Die, die noch nicht auf deinem Computer sind, sind markiert; wähle ein Jahr oder nimm alles und lade sie dann in den Ordner *Komoot*.
+- **Importieren:** zeigt deine Komoot-Touren. Die, die noch nicht auf deinem Computer sind, sind markiert; wähle ein Jahr oder nimm alles und lade sie dann in den Ordner *Komoot*. Touren, die du danach umbenannt, verschoben oder bearbeitet hast, werden weiterhin erkannt.
 - **Exportieren:** sendet einen gewählten Track als neue Tour an Komoot.
 
 Du meldest dich mit deiner Komoot-E-Mail-Adresse und deinem Passwort an; beide liegen nur im macOS-Schlüsselbund. Das Programm verändert oder löscht nie etwas, das bei Komoot schon vorhanden ist. Komoot bietet diese Verbindung nicht offiziell an, sie kann also eines Tages aufhören zu funktionieren.
@@ -126,8 +130,8 @@ Du meldest dich mit deiner Komoot-E-Mail-Adresse und deinem Passwort an; beide l
 ## Statistik und Duplikate
 
 Das Menü **Statistik** hat zwei Helfer:
-- **Track-Statistik …** zeigt, wie viele Tracks du hast, die Entfernung, den Aufstieg und die Zeit, pro Ordner, pro Jahr oder pro Monat, mit einem Balkendiagramm.
-- **Doppelte Tracks suchen …** findet Dateien, die dieselbe Aufzeichnung zweimal enthalten. Klicke auf einen Namen, um ihn im Hauptfenster zu sehen, und lege dann die überzähligen Kopien in den Papierkorb. Der vorgeschlagene Track zum Behalten ist mit einem Stern markiert.
+- **Track-Statistik …** zeigt, wie viele Tracks du hast, die Entfernung, den Aufstieg und die Zeit, pro Ordner, pro Jahr oder pro Monat, mit einem Balkendiagramm. Gezählt werden die Tracks des Ordners, der im Ordnerbaum markiert ist, mit seinen Unterordnern. Für einen anderen Ordner markiere diesen und wähle den Befehl noch einmal, oder klicke auf den Ordner-Knopf oben links im Fenster.
+- **Doppelte Tracks suchen …** findet in allen deinen Ordnern Dateien, die dieselbe Aufzeichnung zweimal enthalten. Klicke auf einen Namen, um ihn im Hauptfenster zu sehen, und lege dann die überzähligen Kopien in den Papierkorb. Der vorgeschlagene Track zum Behalten ist mit einem Stern markiert.
 
 ## Mehrere Fenster
 

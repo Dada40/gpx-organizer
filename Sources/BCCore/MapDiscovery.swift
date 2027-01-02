@@ -127,7 +127,7 @@ public enum MapDiscovery {
     public static func cleanAddress(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'<>`")))
         guard !s.isEmpty else { return nil }
-        if let re = try? NSRegularExpression(pattern: "^[hH][tT]{1,3}[pP][sS]?:?/{0,3}") , let m = re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) {
+        if let re = try? NSRegularExpression(pattern: "^[hH][tT]{1,3}[pP][sS]?(?::/{0,3}|/{1,3})") , let m = re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) {
             s = "https://" + (s as NSString).substring(from: m.range.length)
         } else if !s.contains("://") { s = "https://" + (s.hasPrefix("//") ? String(s.dropFirst(2)) : s) }
         return s
@@ -157,8 +157,8 @@ public enum MapDiscovery {
 
     // MARK: structured sources
 
-    private static func fromJSON(_ d: Data, base: URL) async -> [MapCandidate] {
-        guard let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+    private static func fromJSON(_ d: Data, base: URL, depth: Int = 0) async -> [MapCandidate] {
+        guard depth < 4, let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
         var out: [MapCandidate] = []
         let host = base.host ?? "map"
         func add(_ tiles: [String], _ name: String, _ maxz: Int?, _ attr: String?) {
@@ -169,7 +169,7 @@ public enum MapDiscovery {
             for (k, v) in sources {
                 guard let s = v as? [String: Any], (s["type"] as? String) == "raster" else { continue }
                 if let tiles = s["tiles"] as? [String] { add(tiles, "\(host) – \(k)", s["maxzoom"] as? Int, s["attribution"] as? String) }
-                else if let u = s["url"] as? String, let url = URL(string: u, relativeTo: base), let (dd, _) = await get(url) { out += await fromJSON(dd, base: url) }
+                else if let u = s["url"] as? String, let url = URL(string: u, relativeTo: base), let (dd, _) = await get(url) { out += await fromJSON(dd, base: url, depth: depth + 1) }
             }
         }
         if let ti = obj["tileInfo"] as? [String: Any], (obj["singleFusedMapCache"] as? Bool) ?? true {   // an ArcGIS map service with tiles
@@ -185,7 +185,7 @@ public enum MapDiscovery {
             for s in services.prefix(40) where (s["type"] as? String) == "MapServer" {
                 guard let n = s["name"] as? String, let root = rootOf(base, marker: "/rest/services"),
                       let u = URL(string: root + "/rest/services/" + n + "/MapServer?f=json"), let (dd, _) = await get(u) else { continue }
-                out += await fromJSON(dd, base: u)
+                out += await fromJSON(dd, base: u, depth: depth + 1)
             }
         }
         return out
@@ -302,7 +302,8 @@ public enum MapDiscovery {
             if tried.insert(c.template.lowercased()).inserted { found.append(c) }
         }
 
-        let tokens = input.split(whereSeparator: { $0.isWhitespace || $0 == "," && !$0.isLetter }).map(String.init)
+        // (a tile address may contain commas: "https://{a,b,c}.tile.example.org/…")
+        let tokens = input.split(whereSeparator: \.isWhitespace).flatMap { $0.contains("{") ? [String($0)] : $0.split(separator: ",").map(String.init) }
         // "openstreetmap", "esri" … : known maps, also with typing errors
         for e in MapCatalog.fuzzyMatches(input).prefix(8) {
             add(MapCandidate(name: e.name, template: e.template, subdomains: e.subdomains, maxZoom: e.maxZoom, attribution: e.attribution, note: e.note))

@@ -25,6 +25,8 @@ final class PlanSession: ObservableObject {
     var map: GarminMap? { didSet { recompute() } }
     /// Online map selected: route on OpenStreetMap data through brouter.de instead of a Garmin map.
     var online = false { didSet { if online != oldValue { recompute() } } }
+    /// The file the points come from: its own line is not drawn, only the calculated one (it would look like a second route that cannot be moved).
+    var source: String?
     private var token = Token()
 
     /// Removes the notification observer when the session ends (otherwise every planning session would leave one behind).
@@ -102,7 +104,7 @@ final class PlanSession: ObservableObject {
         if vias.count <= 1 { pendingFinish = false; if vias.isEmpty { finished = false } }
         recompute()
     }
-    func clear() { vias = []; finished = false; pendingFinish = false; recompute() }
+    func clear() { vias = []; source = nil; finished = false; pendingFinish = false; recompute() }
     func reverse() { vias.reverse(); recompute() }
 
     func recompute() {
@@ -117,6 +119,7 @@ final class PlanSession: ObservableObject {
         let pts = vias.map { (lat: $0.lat, lon: $0.lon) }
         let prof = profile
         let map = online ? nil : self.map
+        busy = false
         if !online {
             guard let map, map.isSupported else { result = nil; status = L("No routable map selected."); onChange?(); return }
             if let r = map.routingRules, !r.isRoutable { result = nil; status = L("This map has no routable roads or paths."); onChange?(); return }
@@ -199,7 +202,7 @@ struct PlanPanel: View {
             HStack {
                 Text("Route Planning").font(.headline)
                 Spacer()
-                Button { model.stopPlanning() } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 20)).frame(width: 28, height: 26).contentShape(Rectangle()) }.buttonStyle(.plain)
+                Button { model.closePlanning() } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 20)).frame(width: 28, height: 26).contentShape(Rectangle()) }.buttonStyle(.plain)
             }
             Picker("Profile", selection: Binding(get: { plan.profile }, set: { plan.profile = $0; UserDefaults.standard.set($0.rawValue, forKey: "routeProfile") })) {
                 ForEach(RouteProfile.allCases) { p in Label(L(p.title), systemImage: p.symbol).tag(p) }
@@ -287,7 +290,7 @@ struct PlanPanel: View {
 extension AppModel {
     func startPlanning() {
         guard plan == nil else { return }
-        guard confirmLeaveEdit() else { return }
+        guard confirmLeaveAnyEdit() else { return }
         showPoints = false
         profileBeforePlan = showProfile
         let p = PlanSession(map: routingMap, online: routingOnline)
@@ -317,7 +320,8 @@ extension AppModel {
                 if m.range(at: 1).location != NSNotFound {
                     let inner = ns.substring(with: m.range(at: 1))
                     if let r = inner.range(of: "<name>"), let e = inner.range(of: "</name>", range: r.upperBound..<inner.endIndex) {
-                        n = String(inner[r.upperBound..<e.lowerBound]).replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&amp;", with: "&")
+                        n = String(inner[r.upperBound..<e.lowerBound])
+                        n = GPXFile.unescape(n).trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 }
                 names.append(n)
@@ -328,9 +332,11 @@ extension AppModel {
         if let pr = RouteProfile.allCases.first(where: { base.contains(L($0.title)) || base.contains($0.title) }) { plan.profile = pr }
         plan.vias = pts.enumerated().map { i, p in PlanSession.Via(lat: p.lat, lon: p.lon, name: i < names.count ? names[i] : "") }
         for i in plan.vias.indices where plan.vias[i].name == plan.defaultLabel(i) { plan.vias[i].name = "" }        // standard names stay standard
+        plan.source = id
         plan.recompute()
         plan.markSaved()
         foregroundPath = nil
+        selection = nil                    // (the next click on the file picks it again, it is not the second one that renames)
         fitPoints(pts.map { (lat: $0.lat, lon: $0.lon) })
         return true
     }

@@ -6,6 +6,11 @@ struct GPXOrganizerApp: App {
     @NSApplicationDelegateAdaptor(QuitGuard.self) private var quitGuard
     @Environment(\.openWindow) private var openWindow
     @AppStorage("toolbarLabels") private var toolbarLabels = false
+    /// ⌘Z / ⇧⌘Z while typing in a text field belong to the text, not to the track that is being edited behind it.
+    private static func textUndo(_ redo: Bool, otherwise: () -> Void) {
+        guard let t = NSApp.keyWindow?.firstResponder as? NSTextView, t.isEditable else { otherwise(); return }
+        if redo { t.undoManager?.redo() } else { t.undoManager?.undo() }
+    }
     init() { ScopedAccess.restoreAll(); Appearance.apply(); _ = RegionManager.shared }          // the downloaded regions must be known before the first route is planned
 
     var body: some Scene {
@@ -43,13 +48,13 @@ struct GPXOrganizerApp: App {
                     .keyboardShortcut("p", modifiers: .command)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { NotificationCenter.default.post(name: .editUndo, object: nil) }
+                Button("Undo") { Self.textUndo(false) { NotificationCenter.default.post(name: .editUndo, object: nil) } }
                     .keyboardShortcut("z", modifiers: .command)
-                Button("Redo") { NotificationCenter.default.post(name: .editRedo, object: nil) }
+                Button("Redo") { Self.textUndo(true) { NotificationCenter.default.post(name: .editRedo, object: nil) } }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandMenu("Statistics") {
-                Button("Track Statistics …") { openWindow(id: "stats") }
+                Button("Track Statistics …") { StatsStore.tracks.open(); openWindow(id: "stats") }          // always for the folder marked now
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("Find Duplicate Tracks …") { openWindow(id: "duplicates") }
             }

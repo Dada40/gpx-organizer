@@ -40,7 +40,7 @@ enum OverlayImages {
     /// A text on a rounded light background; `size` is the size in points of the picture at scale 1.
     static func label(_ text: String) -> (CGImage, CGSize)? {
         let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.black]
-        let str = NSAttributedString(string: text, attributes: a)
+        let str = NSAttributedString(string: text.count > 80 ? text.prefix(80) + " …" : text, attributes: a)
         let sz = str.size()
         let w = Int(ceil(sz.width)) + 12, h = Int(ceil(sz.height)) + 4
         let s = 2
@@ -124,8 +124,10 @@ final class TipView: NSView {
         if x + w > area.width - 4 { x = max(4, p.x - w - 8) }
         if y < 4 { y = min(area.height - h - 4, p.y + 18) }
         frame = CGRect(x: x, y: y, width: w, height: h)
-        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.96).cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {              // (the colors of the light or dark appearance that the window has)
+            layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.96).cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
         isHidden = false
     }
     func hide() { isHidden = true }

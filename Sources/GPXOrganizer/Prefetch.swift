@@ -20,23 +20,22 @@ final class PrefetchJob: ObservableObject {
 
     static func tileCount(_ a: Area, zMin: Int, zMax: Int) -> Int {
         guard zMax >= zMin else { return 0 }
-        var n = 0
-        for z in zMin...zMax {
-            let c = Double(1 << z)
-            let xs = Int(floor(a.x1 * c)) - Int(floor(a.x0 * c)) + 1
-            let ys = Int(floor(a.y1 * c)) - Int(floor(a.y0 * c)) + 1
-            n += max(0, xs) * max(0, ys)
-        }
-        return n
+        return (zMin...zMax).reduce(0) { n, z in let r = range(a, z); return n + max(0, r.x1 - r.x0 + 1) * max(0, r.y1 - r.y0 + 1) }
+    }
+
+    /// Columns and rows of one level, within the world.
+    private static func range(_ a: Area, _ z: Int) -> (x0: Int, x1: Int, y0: Int, y1: Int) {
+        let c = Double(1 << z), lim = (1 << z) - 1
+        return (max(0, Int(floor(a.x0 * c))), min(lim, Int(floor(a.x1 * c))), max(0, Int(floor(a.y0 * c))), min(lim, Int(floor(a.y1 * c))))
     }
 
     static func tiles(_ a: Area, zMin: Int, zMax: Int) -> [(Int, Int, Int)] {
         var out: [(Int, Int, Int)] = []
+        guard zMax >= zMin else { return out }
         for z in zMin...zMax {
-            let c = Double(1 << z), lim = (1 << z) - 1
-            for x in max(0, Int(floor(a.x0 * c)))...min(lim, Int(floor(a.x1 * c))) {
-                for y in max(0, Int(floor(a.y0 * c)))...min(lim, Int(floor(a.y1 * c))) { out.append((z, x, y)) }
-            }
+            let r = range(a, z)
+            guard r.x1 >= r.x0, r.y1 >= r.y0 else { continue }
+            for x in r.x0...r.x1 { for y in r.y0...r.y1 { out.append((z, x, y)) } }
         }
         return out
     }
@@ -45,8 +44,9 @@ final class PrefetchJob: ObservableObject {
 
     func start(source: TileSource, area: Area, zMin: Int, zMax: Int) {
         guard !running else { return }
+        let count = Self.tileCount(area, zMin: zMin, zMax: zMax)
+        guard count <= Self.maxTiles else { message = L("Too many tiles (%@). Choose a lower detail level or a smaller area.", "\(count)"); return }
         let list = Self.tiles(area, zMin: zMin, zMax: zMax)
-        guard list.count <= Self.maxTiles else { message = L("Too many tiles (%@). Choose a lower detail level or a smaller area.", "\(list.count)"); return }
         total = list.count; done = 0; failed = 0; running = true; cancelled = false; message = ""
         Task {
             var consecutiveBad = 0

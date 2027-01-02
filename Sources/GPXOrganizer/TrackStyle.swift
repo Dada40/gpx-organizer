@@ -45,6 +45,10 @@ extension AppModel {
 
     /// Color and line width live inside the GPX files (`gpxorg:color`, `gpxorg:width`); the app keeps nothing per file.
     private func applyStyle(_ idsIn: [String], _ values: [String: String?]) {
+        if let e = openForEditing(idsIn) {          // saving the edited track would write the old look again
+            let a = NSAlert(); a.messageText = L("“%@” is currently being edited.", "\(URL(fileURLWithPath: e).lastPathComponent)")
+            a.informativeText = L("Finish editing first (Esc)."); a.runModal(); return
+        }
         guard let ids = convertToGPXIfNeeded(idsIn) else { return }
         if ids.count > 20 {
             let a = NSAlert()
@@ -88,6 +92,7 @@ extension AppModel {
 
     func pickColor(_ ids: [String], forIcon: Bool = false) {
         let panel = NSColorPanel.shared
+        panel.setTarget(nil); colorHelper.onChange = nil        // setting the color must not change what the panel was used for before
         if let c = ids.first.flatMap({ forIcon ? fileIconColors[$0] : styles[$0]?.rgb }) { panel.color = NSColor(red: c[0], green: c[1], blue: c[2], alpha: 1) }
         colorHelper.onChange = { [weak self] col in
             guard let c = col.usingColorSpace(.sRGB) else { return }
@@ -123,6 +128,8 @@ extension AppModel {
         m.addItem(ClosureMenuItem(L("Reset Style")) { [weak self] in self?.resetStyle(ids) })
         m.addItem(.separator())
         m.addItem(ClosureMenuItem(L("Replace Elevation Data …")) { [weak self] in self?.startElevationFix(ids) })
+        let thin = ClosureMenuItem(L("Thin Out Track …")) { [weak self] in self?.startThinning(ids) }
+        thin.isEnabled = canThin(ids); m.addItem(thin)
         if ids.count == 1, let id = ids.first { m.addItem(.separator()); let info = ClosureMenuItem(L("Info …")) { TrackInfoWindow.show(path: id) }
             info.isEnabled = tracks.first { $0.id == id }?.isWaypointFile != true; m.addItem(info) }
         return m

@@ -58,11 +58,21 @@ final class AppModel: ObservableObject {
     static let all = NSHashTable<AppModel>.weakObjects()
     static let allModels = NSHashTable<AppModel>.weakObjects()        // all windows (tabs)
     static weak var lastActive: AppModel?        // the window (tab) that was in front last
-    static func keyModel() -> AppModel? { all.allObjects.first { $0.window?.isKeyWindow == true } ?? all.allObjects.first }
+    static func keyModel() -> AppModel? { all.allObjects.first { $0.window?.isKeyWindow == true } ?? lastActive ?? all.allObjects.first }
     var isKeyWindow: Bool { window?.isKeyWindow ?? true }
+    /// The command of a menu, for the window it is meant for: the one in front. When another window of the program is in front (statistics,
+    /// settings, guide …) it is the main window that was used last; only what works on the text or the list with the keyboard stays there.
     func menuEvents(_ n: Notification.Name) -> AnyPublisher<Notification, Never> {
-        NotificationCenter.default.publisher(for: n).filter { [weak self] _ in self?.isKeyWindow ?? true }.eraseToAnyPublisher()
+        NotificationCenter.default.publisher(for: n).filter { [weak self] _ in
+            guard let self, !self.isKeyWindow else { return true }
+            guard !Self.keyboardCommands.contains(n), Self.lastActive === self, self.window?.attachedSheet == nil,
+                  !Self.all.allObjects.contains(where: { $0.window?.isKeyWindow == true }) else { return false }
+            if Self.dialogCommands.contains(n) { self.window?.makeKeyAndOrderFront(nil) }            // what it opens must not appear behind the other window
+            return true
+        }.eraseToAnyPublisher()
     }
+    private static let keyboardCommands: Set<Notification.Name> = [.editUndo, .editRedo, .fileSelectAll, .fileDeselectAll, .fileKeySelect, .searchCleared]
+    private static let dialogCommands: Set<Notification.Name> = [.exportVideo, .printMap, .komootImport, .komootExport, .garminImport, .garminSend, .photoOptions, .aerialOptions, .searchPlace]
     var photoObs: NSObjectProtocol?
     var photoChangeObs: NSObjectProtocol?
     let photoCache = PhotoMapCache()
@@ -84,6 +94,7 @@ final class AppModel: ObservableObject {
     @Published var saveRouteDraft: SaveRouteDraft?    // "Save Route" sheet
     @Published var stagesDraft: StagesDraft?          // "Plan Stages" sheet
     @Published var elevationFix: ElevationFixDraft?   // "Replace Elevation Data" sheet
+    @Published var thinDraft: ThinTrackDraft?         // "Thin Out Track" sheet
     var fileIcons: [String: String] = [:]        // icon name per file, read from the files (gpxorg:icon); never stored in the preferences
     var trackStart: [String: Date] = [:]                               // time of the recording (first time stamp), for sorting by date
     var trackDistance: [String: Double] = [:]                          // length in metres per loaded track file (for the list)
@@ -114,7 +125,7 @@ final class AppModel: ObservableObject {
     }
     var pendingOpen: String?
     @Published var showPoints = false
-    @Published var showProfile = false { didSet { if showProfile { updateProfile() } else { updateProfileWindow() } } }
+    @Published var showProfile = false { didSet { guard showProfile != oldValue else { return }; if showProfile { updateProfile() } else { updateProfileWindow() } } }
     @Published var profile: Profile? { didSet { rebuildColorTrack(); updateProfileWindow(); if abs((profile?.totalDistance ?? 0) - (oldValue?.totalDistance ?? 0)) > 1 { profileZoom = nil } } }
     /// Stretch of the track (metres from the start) that the map shows right now; nil = the whole track is in view or none of it.
     @Published var profileWindow: (lo: Double, hi: Double)?      // from the first to the last visible place (decides what the graph shows)
@@ -230,7 +241,7 @@ final class AppModel: ObservableObject {
             for m in list {
                 if Task.isCancelled { return }
                 let ok = (m.routingRules ?? m.analyzeRouting()).isRoutable
-                await MainActor.run { self?.routableMaps[m.id] = ok; self?.plan?.recompute() }
+                await MainActor.run { self?.routableMaps[m.id] = ok; if let p = self?.plan, !p.online, p.map?.id == m.id { p.recompute() } }
             }
         }
     }
@@ -281,7 +292,7 @@ final class AppModel: ObservableObject {
 
     func chooseRoot(_ url: URL) {
         guard url.path != rootURL.path || tree == nil else { return }
-        guard confirmLeaveEdit() else { return }
+        guard confirmLeaveAnyEdit() else { return }
         showPoints = false; showProfile = false
         rootURL = url
         UserDefaults.standard.set(url.path, forKey: "rootPath")
@@ -309,6 +320,12 @@ final class AppModel: ObservableObject {
                 self.tree = t
                 if self.searchActive { if let sel = self.pendingSelect ?? self.pendingOpen { self.cache.removeValue(forKey: sel) }; self.refreshTracks(fit: false) }
                 if let s = self.selection, t.find(s) == nil { self.selection = nil }
+                // the folder shown is gone (renamed or deleted by another program): the nearest one above it that still exists
+                if let d = self.displayedFolder, t.find(d) == nil {
+                    var u = URL(fileURLWithPath: d)
+                    while u.path.count > t.id.count, t.find(u.path) == nil { u.deleteLastPathComponent() }
+                    self.displayedFolder = t.find(u.path) != nil ? u.path : t.id
+                }
                 if let sel = self.pendingSelect, t.find(sel) != nil {
                     self.pendingSelect = nil
                     self.cache.removeValue(forKey: sel)
@@ -337,7 +354,7 @@ final class AppModel: ObservableObject {
                     let keep = self.startedWithSavedView; self.startedWithSavedView = false
                     self.refreshTracks(fit: !keep)
                 }
-                else { self.cache.removeAll(); self.refreshTracks(fit: false) }
+                else { self.cache.removeAll(); self.failed.removeAll(); self.refreshTracks(fit: false) }       // (files that could not be read get another chance)
             }
         }
     }
@@ -397,9 +414,10 @@ final class AppModel: ObservableObject {
 
     func select(_ id: String?, fit doFit: Bool = true) {
         renameWork?.cancel()               // a pending slow-click rename must not start after the selection moved on
-        if wptEdit != nil, id != wptEdit?.url.path { guard confirmLeaveWaypointEdit() else { return } }
+        // (the answer "Cancel": the list marks the open file again)
+        if wptEdit != nil, id != wptEdit?.url.path { guard confirmLeaveWaypointEdit() else { fileRevision += 1; return } }
         if edit != nil, id != edit?.url.path {
-            guard confirmLeaveEdit() else { return }
+            guard confirmLeaveEdit() else { fileRevision += 1; return }
             // leaving the editor by picking another track: the editor closes, the profile follows the new track
             showPoints = false
         }
@@ -505,9 +523,10 @@ final class AppModel: ObservableObject {
             f.iconOverride = fileIcons[f.id]
             let ic = f.embeddedIconColor.flatMap { Waypoint.rgb(fromHex: $0) }
             if fileIconColors[f.id] != ic { fileIconColors[f.id] = ic; changed = true }
-            if !f.isWaypointFile, trackKinds[f.id] == nil { trackKinds[f.id] = f.kind; changed = true }
+            if !f.isWaypointFile { let k = f.kind; if trackKinds[f.id] != k { trackKinds[f.id] = k; changed = true } }
             if !f.isWaypointFile, f.distance > 0, abs((trackDistance[f.id] ?? -1) - f.distance) > 1 { trackDistance[f.id] = f.distance; changed = true }
-            if trackStart[f.id] == nil, let t = f.startTime { trackStart[f.id] = Date(timeIntervalSince1970: t); changed = true }
+            let start = f.startTime.map { Date(timeIntervalSince1970: $0) }
+            if trackStart[f.id] != start { trackStart[f.id] = start; changed = true }
         }
         if iconsFromFiles { changed = true }
         if newStyles != styles { styles = newStyles }
@@ -605,8 +624,10 @@ final class AppModel: ObservableObject {
         let w = max(x1 - x0, 1e-7), h = max(y1 - y0, 1e-7)
         let pad = 0.88
         let ws = min(Double(view.width) * pad / w, Double(view.height) * pad / h)
-        view.mx = (x0 + x1) / 2; view.my = (y0 + y1) / 2
-        view.worldSize = max(1024.0, min(67108864.0, ws))
+        var v = view                                                            // set at once: every change is evaluated for the graph
+        v.mx = (x0 + x1) / 2; v.my = (y0 + y1) / 2
+        v.worldSize = max(1024.0, min(67108864.0, ws))
+        view = v
         viewRevision += 1
     }
 
@@ -693,10 +714,12 @@ final class AppModel: ObservableObject {
         guard foregroundPath == id else { return }
         if cache[id]?.isWaypointFile == true {
             if doFit { focusWaypoint(id) } else { showPoints = false; showProfile = false }      // opened from the map: the map stays where it is
-            startWaypointEdit(id); return
+            if leavePlanning() { startWaypointEdit(id) }
+            return
         }
         photoStrip = nil                                   // the photos at the bottom give way to the graphs
         if openRouteInPlanner(id) { return }                // a planned route (route points): back in the route planning
+        guard leavePlanning() else { return }
         showProfile = true
         showPoints = true
         startEdit()                       // points panel + direct editing (move / add / delete points)
@@ -792,8 +815,19 @@ final class AppModel: ObservableObject {
     // MARK: editing
 
     func startEdit() {
-        if let id = foregroundPath, cache[id]?.isWaypointFile == true { startWaypointEdit(id); return }
+        renameWork?.cancel()
+        if let id = foregroundPath, cache[id]?.isWaypointFile == true { if leavePlanning() { startWaypointEdit(id) }; return }
         guard edit == nil, let id = foregroundPath, let doc = GPXDocument.parse(URL(fileURLWithPath: id)) else { return }
+        if doc.isIncomplete {
+            let a = NSAlert(); a.alertStyle = .warning
+            a.messageText = L("“%@” is damaged.", "\(URL(fileURLWithPath: id).lastPathComponent)")
+            a.informativeText = L("The file can only be read up to a certain place (%@ points). What comes after it would be lost when you save.", "\(doc.pointCount)")
+            a.addButton(withTitle: L("Cancel")); a.addButton(withTitle: L("Edit Anyway"))
+            guard a.runModal() == .alertSecondButtonReturn else { return }
+        }
+        let profile = showProfile
+        guard leavePlanning() else { return }
+        if profile, !showProfile { showProfile = true }
         edit = EditSession(url: URL(fileURLWithPath: id), doc: doc)
         showPoints = true                // the waypoint list opens at the right
         if showProfile { updateProfile() }
@@ -810,16 +844,7 @@ final class AppModel: ObservableObject {
         if photoViewIndex != nil { photoViewIndex = nil; return }
         if photoStrip != nil { photoStrip = nil; return }
         if measure != nil { measure = nil; return }
-        if let pl = plan {                                 // route planning: closes at once when nothing is unsaved, else asks
-            if pl.hasUnsavedWork {
-                let a = NSAlert()
-                a.messageText = L("Close the route planning?")
-                a.informativeText = L("The planned route has not been saved yet.")
-                a.addButton(withTitle: L("Close Without Saving")); a.addButton(withTitle: L("Cancel"))
-                guard a.runModal() == .alertFirstButtonReturn else { return }
-            }
-            stopPlanning(); return
-        }
+        if plan != nil { closePlanning(); return }
         if wptEdit != nil { exitWaypointEdit(); return }
         if edit != nil { exitEditor(); return }
         if showProfile { showProfile = false; return }
@@ -838,30 +863,70 @@ final class AppModel: ObservableObject {
 
     /// Quitting the program: false when the user wants to stay (to save first).
     static func confirmQuit() -> Bool {
-        for m in allModels.allObjects {
-            if m.edit?.dirty == true { if !m.confirmLeaveEdit() { return false } }
-            if m.wptEdit?.dirty == true { if !m.confirmLeaveWaypointEdit() { return false } }
-            if let pl = m.plan, pl.hasUnsavedWork {
-                NSApp.activate(ignoringOtherApps: true)
-                let a = NSAlert()
-                let canSave = pl.result != nil
-                a.messageText = L("Save the planned route?")
-                a.informativeText = L("The planned route has not been saved yet.")
-                if canSave { a.addButton(withTitle: L("Save …")) }
-                a.addButton(withTitle: L("Quit Without Saving")); a.addButton(withTitle: L("Cancel"))
-                let r = a.runModal()
-                let first = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-                let pick = r.rawValue - first                  // 0, 1, 2 in the order of the buttons
-                if canSave && pick == 0 {
-                    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-                    m.writePlannedRoute(SaveRouteDraft(profile: L(pl.profile.title), date: f.string(from: Date())))
-                    if pl.hasUnsavedWork { return false }      // the save dialog was cancelled or failed: stay
-                } else if pick == (canSave ? 1 : 0) {
-                    continue                                    // quit without saving
-                } else { return false }
-            }
+        for m in allModels.allObjects where !m.confirmClose(quitting: true) { return false }
+        if !VideoExporter.shared.confirmStop() { return false }
+        return true
+    }
+
+    /// Closing the window (tab) or the program: false when the user wants to stay.
+    func confirmClose(quitting: Bool) -> Bool {
+        if edit?.dirty == true { if !confirmLeaveEdit() { return false } }
+        if wptEdit?.dirty == true { if !confirmLeaveWaypointEdit() { return false } }
+        if let pl = plan, pl.hasUnsavedWork {
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert()
+            let canSave = pl.result != nil
+            a.messageText = L("Save the planned route?")
+            a.informativeText = L("The planned route has not been saved yet.")
+            if canSave { a.addButton(withTitle: L("Save …")) }
+            a.addButton(withTitle: quitting ? L("Quit Without Saving") : L("Close Without Saving")); a.addButton(withTitle: L("Cancel"))
+            let pick = a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue        // 0, 1, 2 in the order of the buttons
+            if canSave && pick == 0 {
+                let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+                writePlannedRoute(SaveRouteDraft(profile: L(pl.profile.title), date: f.string(from: Date())))
+                if pl.hasUnsavedWork { return false }          // the save dialog was cancelled or failed: stay
+            } else if pick != (canSave ? 1 : 0) { return false }
         }
         return true
+    }
+
+    /// Ends the route planning; asks first when route points would be lost (Esc, the X of the panel and the toolbar button).
+    /// Planning and editing exclude each other: with both open the map would obey the planning only, and the points of the track could be seen but
+    /// not be moved. False when the user wants to go on planning (the route is not saved yet).
+    func leavePlanning() -> Bool {
+        if plan != nil { closePlanning() }
+        return plan == nil
+    }
+
+    func closePlanning() {
+        if plan?.hasUnsavedWork == true {
+            let a = NSAlert()
+            a.messageText = L("Close the route planning?")
+            a.informativeText = L("The planned route has not been saved yet.")
+            a.addButton(withTitle: L("Close Without Saving")); a.addButton(withTitle: L("Cancel"))
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        stopPlanning()
+    }
+
+    /// The first of the given files and folders that is being edited right now (or holds the file that is).
+    func openForEditing(_ paths: [String]) -> String? {
+        for u in [edit?.url, wptEdit?.url] {
+            guard let p = u?.standardizedFileURL.path else { continue }
+            if paths.contains(where: { let q = URL(fileURLWithPath: $0).standardizedFileURL.path; return p == q || p.hasPrefix(q + "/") }) { return p }
+        }
+        return nil
+    }
+
+    /// The file chosen in a save dialog, with the extension .gpx (also when the name was typed without it). A file that is there already
+    /// goes to the Trash first, like everywhere else; nil when that failed.
+    func gpxTarget(_ p: NSSavePanel) -> URL? {
+        guard var u = p.url else { return nil }
+        if u.pathExtension.lowercased() != "gpx" { u.appendPathExtension("gpx") }
+        if FileManager.default.fileExists(atPath: u.path), !trashCopyOfOriginal(u) {
+            let f = NSAlert(); f.messageText = L("The original could not be moved to the Trash – not saved."); f.runModal(); return nil
+        }
+        return u
     }
 
     /// Returns true if it is fine to leave the current edit session (saved, discarded, or nothing changed).
@@ -919,7 +984,7 @@ final class AppModel: ObservableObject {
         p.nameFieldStringValue = e.url.deletingPathExtension().lastPathComponent + " (edited).gpx"
         p.allowedContentTypes = []
         p.prompt = L("Save")
-        guard p.runModal() == .OK, let u = p.url else { return }
+        guard p.runModal() == .OK, let u = gpxTarget(p) else { return }
         _ = write(e, to: u)
     }
 

@@ -34,6 +34,7 @@ final class TileCache {
     private let lock = NSLock()
     private var inflight = Set<String>()
     private var failedUntil: [String: Date] = [:]       // tile -> retry not before
+    private var absent = Set<String>()                  // tiles that the server does not have (see `isAbsent`)
     private var pending: [(key: String, job: () -> Void)] = []
     private var recentFailures: [Date] = []
     private var lastSuccess = Date.distantPast
@@ -46,7 +47,8 @@ final class TileCache {
     private let maxConcurrent = 6
     private let io = DispatchQueue(label: "tiles.io", qos: .userInitiated, attributes: .concurrent)
     private let session: URLSession
-    private(set) var root: URL
+    private var folder: URL                                  // (only with the lock held)
+    var root: URL { lock.lock(); defer { lock.unlock() }; return folder }
 
     init() {
         mem.totalCostLimit = 1_000_000_000
@@ -56,7 +58,7 @@ final class TileCache {
         cfg.httpMaximumConnectionsPerHost = 4
         cfg.httpAdditionalHeaders = ["User-Agent": "GPXOrganizer/0.1 (macOS GPX and map viewer)"]
         session = URLSession(configuration: cfg)
-        root = TileCache.chooseRoot()
+        folder = TileCache.chooseRoot()
         io.asyncAfter(deadline: .now() + 15) { [weak self] in self?.trimIfNeeded() }       // tidy up shortly after start
     }
 
@@ -127,7 +129,7 @@ final class TileCache {
         lock.lock()
         if trimming { lock.unlock(); return }
         trimming = true
-        let limit = limitBytes, dir = root
+        let limit = limitBytes, dir = folder
         lock.unlock()
         io.async { [self] in
             var files: [(url: URL, size: Int64, date: Date)] = []
@@ -164,7 +166,7 @@ final class TileCache {
     }
 
     /// Called after the maps folder changed (first start).
-    func reconfigure() { lock.lock(); root = TileCache.chooseRoot(); lock.unlock() }
+    func reconfigure() { let f = TileCache.chooseRoot(); lock.lock(); folder = f; lock.unlock() }
 
     private func key(_ s: TileSource, _ z: Int, _ x: Int, _ y: Int) -> String { "\(s.id)/\(z)/\(x)/\(y)" }
     /// Elevation tiles of the 3D view live in this cache as one more map folder (so the size limit and "empty cache" apply to them too).
@@ -196,11 +198,21 @@ final class TileCache {
     private var strong: [String: TileImage] = [:]
     private var strongOrder: [String] = []
     private let strongLimit = 3500
+    private let strongBytesLimit = 920_000_000            // (maps with large tiles: fewer of them)
+    private var strongBytes = 0
+    private func bytes(_ t: TileImage) -> Int { t.image.bytesPerRow * t.image.height }
     private func hold(_ k: String, _ t: TileImage) {
         lock.lock()
-        if strong[k] == nil { strongOrder.append(k) }
-        strong[k] = t
-        while strongOrder.count > strongLimit { strong[strongOrder.removeFirst()] = nil }
+        if let old = strong[k] { strongBytes -= bytes(old) } else { strongOrder.append(k) }
+        strong[k] = t; strongBytes += bytes(t)
+        if strongOrder.count > strongLimit || strongBytes > strongBytesLimit {          // the oldest ones go, a good number at once
+            var n = 0
+            while n < strongOrder.count - 1, strongOrder.count - n > strongLimit - 200 || strongBytes > strongBytesLimit * 9 / 10 {
+                if let old = strong.removeValue(forKey: strongOrder[n]) { strongBytes -= bytes(old) }
+                n += 1
+            }
+            strongOrder.removeFirst(n)
+        }
         lock.unlock()
     }
 
@@ -274,19 +286,29 @@ final class TileCache {
     /// Must be called with the lock held.
     private func enqueue(_ key: String, _ job: @escaping () -> Void) {
         pending.append((key, job))
-        while pending.count > maxPending {
-            let old = pending.removeFirst()
-            if !old.key.isEmpty { inflight.remove(old.key) }       // may be requested again when it is visible again
+        // (downloads for offline use have no key: somebody counts them, they are never dropped)
+        while pending.count > maxPending, let i = pending.firstIndex(where: { !$0.key.isEmpty }) {
+            inflight.remove(pending.remove(at: i).key)            // may be requested again when it is visible again
         }
     }
 
     /// A failed tile is tried again after a short pause (longer when the server says "too many requests" or is erroring).
     private func fail(_ k: String, status: Int = 0) {
-        let wait: TimeInterval = (status == 429 || status == 403 || status >= 500) ? 60 : 5
+        let absent = status == 404 || status == 400 || status == 204 || status == 410        // the map has no such tile (outside of its area): no trouble
+        let wait: TimeInterval = absent ? 900 : (status == 429 || status == 403 || status >= 500) ? 60 : 5
         lock.lock()
         inflight.remove(k); failedUntil[k] = Date().addingTimeInterval(wait)
-        recentFailures.append(Date()); recentFailures.removeAll { Date().timeIntervalSince($0) > 20 }
+        if absent { self.absent.insert(k) } else { self.absent.remove(k) }
+        if !absent { recentFailures.append(Date()) }
+        recentFailures.removeAll { Date().timeIntervalSince($0) > 20 }
         lock.unlock()
+    }
+
+    /// The server said that this tile does not exist: nobody needs to wait for it.
+    func isAbsent(_ s: TileSource, _ z: Int, _ x: Int, _ y: Int) -> Bool {
+        let k = key(s, z, x, y)
+        lock.lock(); defer { lock.unlock() }
+        return absent.contains(k) && (failedUntil[k].map { Date() < $0 } ?? false)
     }
 
     private func noteSuccess() { lock.lock(); lastSuccess = Date(); recentFailures.removeAll(); lock.unlock() }
@@ -347,11 +369,15 @@ final class TileCache {
         return (n, b)
     }
 
-    func clearAll() {
-        mem.removeAllObjects(); lock.lock(); strong.removeAll(); strongOrder.removeAll(); lock.unlock()
-        lock.lock(); estimatedBytes = 0; failedUntil.removeAll(); marked.removeAll(); lock.unlock()      // the markers go with the folders
-        let fm = FileManager.default
-        // only the map folders of the cache; the photo cache is cleared separately, and anything else in a freely chosen folder stays
-        for item in Self.mapFolders(in: root) { try? fm.removeItem(at: item) }
+    /// Empties the cache. The files are deleted in the background (there may be many of them); `done` is called on the main queue.
+    func clearAll(done: @escaping () -> Void = {}) {
+        mem.removeAllObjects(); lock.lock(); strong.removeAll(); strongOrder.removeAll(); strongBytes = 0; lock.unlock()
+        lock.lock(); estimatedBytes = 0; failedUntil.removeAll(); absent.removeAll(); marked.removeAll(); lock.unlock()      // the markers go with the folders
+        let dir = root
+        DispatchQueue.global(qos: .userInitiated).async {
+            // only the map folders of the cache; the photo cache is cleared separately, and anything else in a freely chosen folder stays
+            for item in Self.mapFolders(in: dir) { try? FileManager.default.removeItem(at: item) }
+            DispatchQueue.main.async(execute: done)
+        }
     }
 }

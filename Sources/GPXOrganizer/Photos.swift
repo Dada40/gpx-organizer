@@ -188,12 +188,21 @@ final class PhotoStore: ObservableObject {
     nonisolated private func scan(folder: String, known: [String: PhotoEntry], gen: Int) async {
         let root = URL(fileURLWithPath: folder)
         var files: [(URL, Double, Int64)] = []
-        if let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
-                                                   options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+        // The folder is not there at the moment (an external disk or a network drive that is not connected) or may not be read: what the index
+        // knows is kept. Otherwise it would be emptied, and every photo would have to be read again the next time.
+        var isDir: ObjCBool = false
+        var readable = FileManager.default.fileExists(atPath: folder, isDirectory: &isDir) && isDir.boolValue
+        if readable, let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
+                                                   options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                                                   errorHandler: { u, _ in if u.standardizedFileURL.path == root.standardizedFileURL.path { readable = false }; return true }) {
             for case let u as URL in en where Self.exts.contains(u.pathExtension.lowercased()) {
                 guard let v = try? u.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]), v.isRegularFile == true else { continue }
                 files.append((u, v.contentModificationDate?.timeIntervalSince1970 ?? 0, Int64(v.fileSize ?? 0)))
             }
+        }
+        guard readable else {
+            await MainActor.run { if gen == self.generation { self.status = ""; self.started = false } }          // looked at again when the photos are switched on
+            return
         }
         var result = [PhotoEntry?](repeating: nil, count: files.count)
         var todo: [Int] = []
@@ -204,6 +213,7 @@ final class PhotoStore: ObservableObject {
         let box = ResultBox(count: files.count)
         func snapshot() -> [PhotoEntry] { (0..<files.count).compactMap { result[$0] ?? box[$0] } }
         func publish(_ entries: [PhotoEntry], final: Bool) async {
+            guard await MainActor.run(body: { gen == self.generation }) else { return }       // another folder was chosen in the meantime
             let idx = Index(folder: folder, entries: entries, rev: Self.indexRev)
             try? FileManager.default.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
             if let d = try? JSONEncoder().encode(idx) { try? d.write(to: Self.indexURL, options: .atomic) }
@@ -325,7 +335,8 @@ final class PhotoThumbs {
 
     init() { mem.countLimit = 3000 }
 
-    func clearMemory() { mem.removeAllObjects() }
+    func clearMemory() { mem.removeAllObjects(); lock.lock(); failed.removeAll(); lock.unlock() }
+    private var failed: [String: Date] = [:]            // photos that could not be read: not tried again at every drawing of the map
 
     private func key(_ it: PhotoItem) -> String {
         var h: UInt64 = 0xcbf29ce484222325
@@ -335,11 +346,13 @@ final class PhotoThumbs {
 
     func cached(_ it: PhotoItem) -> NSImage? { mem.object(forKey: key(it) as NSString) }
 
-    /// Calls `done` on the main thread with the thumbnail (made once, then kept on disk).
+    /// Calls `done` on the main thread with the thumbnail (made once, then kept on disk). For a photo that could not be read a moment ago
+    /// nothing is called.
     func load(_ it: PhotoItem, done: @escaping (NSImage?) -> Void) {
         let k = key(it)
         if let i = mem.object(forKey: k as NSString) { done(i); return }
         lock.lock()
+        if let t = failed[k], Date().timeIntervalSince(t) < 120 { lock.unlock(); return }
         if waiting[k] != nil { waiting[k]!.append(done); lock.unlock(); return }
         waiting[k] = [done]
         lock.unlock()
@@ -356,7 +369,7 @@ final class PhotoThumbs {
                 img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }
             if let i = img { mem.setObject(i, forKey: k as NSString) }
-            lock.lock(); let cbs = waiting.removeValue(forKey: k) ?? []; lock.unlock()
+            lock.lock(); let cbs = waiting.removeValue(forKey: k) ?? []; failed[k] = img == nil ? Date() : nil; lock.unlock()
             DispatchQueue.main.async { for c in cbs { c(img) } }
         }
     }

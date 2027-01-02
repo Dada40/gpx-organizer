@@ -164,7 +164,7 @@ public enum RouteError: LocalizedError {
         case .notRoutable: return "This map contains no usable roads/paths for the profile."
         case .noSnap(let i): return "Point \(i + 1) is too far from a path."
         case .noPath(let i): return "No route found between point \(i + 1) and \(i + 2) (map incomplete or profile blocks the path)."
-        case .cancelled: return "Abgebrochen."
+        case .cancelled: return "Cancelled."
         }
     }
 }

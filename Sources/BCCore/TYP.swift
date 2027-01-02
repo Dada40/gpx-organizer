@@ -35,7 +35,7 @@ public final class TYPStyles {
         let lineData = f.u32(0x1F), lineDataSize = f.u32(0x23), polyData = f.u32(0x27)
         let lineDataIsInFile = lineData <= f.size && lineDataSize <= f.size - lineData
         func section(_ i: Int) -> (off: Int, mod: Int, size: Int) {
-            (f.u32(0x33 + i * 10), f.u16(0x33 + i * 10 + 4), f.u32(0x33 + i * 10 + 6))
+            (f.u32(0x33 + i * 10), f.u16(0x33 + i * 10 + 4), min(f.size, f.u32(0x33 + i * 10 + 6)))
         }
         func key(_ t16: Int) -> Int {
             let typ = (t16 >> 5) & 0x7F, sub = t16 & 0x1F

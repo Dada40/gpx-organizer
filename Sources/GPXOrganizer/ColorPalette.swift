@@ -93,6 +93,7 @@ struct PaletteButton: View {
     private static let helper = ColorPanelHelper()
     static func openPanel(_ rgb: [Double], _ pick: @escaping ([Double]) -> Void) {
         let panel = NSColorPanel.shared
+        panel.setTarget(nil); helper.onChange = nil            // setting the color must not change what the panel was used for before
         panel.color = NSColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
         helper.onChange = { col in
             guard let c = col.usingColorSpace(.sRGB) else { return }
